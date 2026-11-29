@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from django.utils import timezone
@@ -251,11 +252,15 @@ class TestCrossProcessAdmission:
         import sys
 
         completed = subprocess.run(
-            [sys.executable, "/app/tests/unit/gate_worker.py", start.isoformat()],
+            [
+                sys.executable,
+                str(Path(__file__).with_name("gate_worker.py")),
+                start.isoformat(),
+            ],
             capture_output=True,
             text=True,
             timeout=20,
-            cwd="/app",
+            cwd=str(Path(__file__).resolve().parents[2]),
             check=False,
         )
         assert completed.returncode == 0, completed.stderr
