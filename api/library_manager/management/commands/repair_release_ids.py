@@ -42,6 +42,7 @@ from library_manager.release_ids import (
     SELECT_FOUND,
     select_release_track,
 )
+from library_manager.spotify_budget import SpotifyBudget
 from src.providers.metadata_base import TrackResult
 
 REPAIRABLE = "repairable"
@@ -161,6 +162,8 @@ class Command(BaseCommand):
         self._persist = False
         self._examples: dict[str, list[SongPlan]] = {}
         self._show = 10
+        self._budget = SpotifyBudget(0)
+        self._audit_song_ids: set[int] = set()
 
     def add_arguments(self, parser: Any) -> None:
         parser.add_argument("--apply", action="store_true")
@@ -188,6 +191,21 @@ class Command(BaseCommand):
             "--retry-failed",
             action="store_true",
             help="Retry ids recorded as failed in --audit-file",
+        )
+        parser.add_argument(
+            "--spotify-budget-per-hour",
+            type=int,
+            default=0,
+            help="Cap this command's Spotify calls per hour (0=no cap); also "
+            "yields while production has used its share",
+        )
+        parser.add_argument(
+            "--songs-from-audit",
+            help="JSONL audit: read song ids with --outcome (one record per line)",
+        )
+        parser.add_argument(
+            "--outcome",
+            help="Only select audit records with this status/category/outcome",
         )
 
     # -- provider access (patched in tests) ------------------------------
@@ -333,6 +351,7 @@ class Command(BaseCommand):
     def _spotify_upc_for(self, gid: str) -> str:
         """The UPC as Spotify returns it (used verbatim for Deezer lookups)."""
         if gid not in self._sp_upc:
+            self._budget.wait_for_room()
             self._throttle("spotify_album")
             self._sp_upc[gid] = (self._fetch_spotify_upc(gid) or "").strip()
         return self._sp_upc[gid]
@@ -370,11 +389,39 @@ class Command(BaseCommand):
 
     def _candidates(self, options: dict[str, Any], after_id: int) -> Any:
         qs = Song.objects.filter(deezer_id__isnull=False)
-        if options["song"]:
-            qs = qs.filter(id__in=options["song"])
+        song_ids = set(options["song"]) | self._audit_song_ids
+        if song_ids:
+            qs = qs.filter(id__in=song_ids)
         if options["downloaded_only"]:
             qs = qs.filter(downloaded=True)
         return qs.filter(id__gt=after_id).select_related("album")
+
+    @staticmethod
+    def _song_ids_from_audit(path: str, outcome: str) -> set[int]:
+        """Read only the wanted ids from a JSONL audit, one line at a time."""
+        ids: set[int] = set()
+        with Path(path).open("r", encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                recorded = (
+                    record.get("status")
+                    or record.get("category")
+                    or record.get("outcome")
+                )
+                if recorded != outcome:
+                    continue
+                try:
+                    song_id = int(record.get("song_id"))
+                except (TypeError, ValueError):
+                    continue
+                if song_id > 0:
+                    ids.add(song_id)
+        return ids
 
     def _resolve_album(  # pylint: disable=too-many-return-statements
         self, song: Song, plan: SongPlan
@@ -475,6 +522,7 @@ class Command(BaseCommand):
         tracks = self._entry_tracks(entry)
         selection = select_release_track(song, tracks)
         if selection.status == SELECT_AMBIGUOUS and song.gid:
+            self._budget.wait_for_room()
             self._throttle("spotify_track")
             position = self._fetch_spotify_position(song.gid)
             selection = select_release_track(song, tracks, position)
@@ -616,9 +664,19 @@ class Command(BaseCommand):
             raise CommandError("--audit-file only applies with --apply")
         if options["batch_size"] < 1:
             raise CommandError("--batch-size must be at least 1")
+        if options["outcome"] and not options["songs_from_audit"]:
+            raise CommandError("--outcome requires --songs-from-audit")
+        self._audit_song_ids = (
+            self._song_ids_from_audit(options["songs_from_audit"], options["outcome"])
+            if options["songs_from_audit"] and options["outcome"]
+            else set()
+        )
 
         self._sleep = options["sleep"]
         self._calls = Counter()
+        self._budget = SpotifyBudget(
+            options["spotify_budget_per_hour"], log=self.stdout.write
+        )
         self._show = options["show"]
         self._examples = {}
         self._persist = bool(options["cache_file"])

@@ -32,6 +32,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, transaction
 
 from library_manager.models import Album
+from library_manager.spotify_budget import SpotifyBudget
 
 REPAIRABLE = "repairable"
 ALREADY_CORRECT = "already_correct"
@@ -135,6 +136,7 @@ class Command(BaseCommand):
         self._dz_album: dict[str, dict[str, Any]] = {}
         self._show = 10
         self._examples: dict[str, list[AlbumPlan]] = {}
+        self._budget = SpotifyBudget(0)
 
     def add_arguments(self, parser: Any) -> None:
         parser.add_argument("--apply", action="store_true")
@@ -159,6 +161,23 @@ class Command(BaseCommand):
             "--retry-failed",
             action="store_true",
             help="Retry ids recorded as failed in --audit-file",
+        )
+        parser.add_argument(
+            "--spotify-budget-per-hour",
+            type=int,
+            default=0,
+            help="Cap this command's Spotify calls per hour (0=no cap); also "
+            "yields while production has used its share",
+        )
+        parser.add_argument(
+            "--only-with-downloaded-songs",
+            action="store_true",
+            help="Only albums that have at least one downloaded song",
+        )
+        parser.add_argument(
+            "--retry-failed-from-cache",
+            action="store_true",
+            help="Only albums whose gid was not resolved in the existing cache",
         )
 
     # -- provider access (patched in tests) ------------------------------
@@ -250,6 +269,7 @@ class Command(BaseCommand):
 
     def _spotify_album(self, gid: str) -> dict[str, Any]:
         if gid not in self._sp_album:
+            self._budget.wait_for_room()
             self._throttle("spotify_album")
             raw = self._fetch_spotify_album(gid)
             self._sp_album[gid] = {
@@ -298,6 +318,12 @@ class Command(BaseCommand):
         qs = Album.objects.all()
         if options["album"]:
             qs = qs.filter(id__in=options["album"])
+        if options["only_with_downloaded_songs"]:
+            qs = qs.filter(songs__downloaded=True).distinct()
+        if options["retry_failed_from_cache"]:
+            known = set(self._sp_album)
+            qs = qs.exclude(spotify_gid__in=known)
+            qs = qs.exclude(spotify_uri__in={f"spotify:album:{gid}" for gid in known})
         return qs.filter(id__gt=after_id).select_related("artist")
 
     @staticmethod
@@ -456,6 +482,9 @@ class Command(BaseCommand):
 
         self._sleep = options["sleep"]
         self._calls = Counter()
+        self._budget = SpotifyBudget(
+            options["spotify_budget_per_hour"], log=self.stdout.write
+        )
         self._show = options["show"]
         self._examples = {}
         seed = self._load_json(options["seed_cache"])
