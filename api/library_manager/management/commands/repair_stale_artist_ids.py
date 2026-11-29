@@ -30,10 +30,21 @@ artist and never guesses. The write is ``UPDATE ... WHERE deezer_id = <stale>``
 and only ``deezer_id`` changes. A ``plan`` without a ``complete`` record is
 outcome-unknown and is simply re-planned on the next run (the stale id no longer
 matches if it was applied). Deezer is the only provider called.
+
+Merge mode (``--merge-candidates REPORT --merge-holder PK``) acts on the
+``merge_candidate`` records of a dry-run report and makes no provider call. It
+handles one narrow holder shape only: the row holding the replacement id owns no
+songs or albums, only contributor links, and carries no Spotify or YouTube id.
+The tracked row keeps its pk, tier and songs/albums; the holder's links move to
+it, the holder is deleted, and the tracked row takes the holder's Deezer id. The
+retired id is recorded as an ``ArtistIdAlias`` so ingestion resolves it to the
+tracked row instead of recreating the duplicate. Any other holder shape is
+refused; there is no song or album deduplication.
 """
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import os
@@ -41,17 +52,31 @@ import stat
 import sys
 import time
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from django.contrib.contenttypes.models import ContentType
 from django.core.management.base import BaseCommand, CommandError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, OperationalError, transaction
 from django.db.models import Exists, OuterRef, Q
 
+from library_manager.artist_aliases import (
+    DEEZER,
+    alias_owner_id,
+    try_lock_aliases_exclusive,
+)
 from library_manager.artist_credits import normalize_artist_name
-from library_manager.models import Artist, ContributingArtist, Song
+from library_manager.models import (
+    Album,
+    Artist,
+    ArtistIdAlias,
+    ContributingArtist,
+    PendingMetadataUpdate,
+    Song,
+    TaskHistory,
+)
 
 PAGE_OK = "ok"
 PAGE_EMPTY = "empty"
@@ -72,6 +97,11 @@ STOPPED_FORBIDDEN = "stopped_forbidden"
 STOPPED_BREAKER = "stopped_circuit_breaker"
 SKIP_LOCKED = "skip_lock_unavailable"
 GRAPH_TOO_LARGE = "graph_too_large"
+MERGED = "merged"
+MERGE_READY = "merge_ready"
+ALREADY_MERGED = "already_merged"
+REFUSED_INELIGIBLE = "refused_ineligible"
+MERGE_VERIFY_FAILED = "failed_verification"
 # Outcomes that need a re-plan: the cursor never passes them and --retry-failed
 # selects them.
 RETRYABLE_OUTCOMES = frozenset({SKIP_LOCKED, SKIP_CHANGED, SKIP_EVIDENCE_CHANGED})
@@ -106,6 +136,16 @@ class QuotaExhausted(LookupFailed):
 
 class ForbiddenStop(LookupFailed):
     """Deezer answered 403; keep no traffic going, stop the run cleanly."""
+
+
+class MergeStop(Exception):
+    """A merge pair ends with ``outcome``; raised inside the transaction so any
+    write already made rolls back with it."""
+
+    def __init__(self, outcome: str, detail: str = "") -> None:
+        super().__init__(f"{outcome}: {detail}")
+        self.outcome = outcome
+        self.detail = detail
 
 
 @dataclass
@@ -147,6 +187,11 @@ class CreditsFlags:
     incoming_by_name: dict[str, set[int]] = field(default_factory=dict)
     skipped_by_artist: dict[int, set[int]] = field(default_factory=dict)
     skipped_by_name: dict[str, set[int]] = field(default_factory=dict)
+
+
+def _is_int(value: Any) -> bool:
+    """A real integer id: JSON booleans are ints in Python but never ids."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _error_code(exc: BaseException) -> Optional[int]:
@@ -369,6 +414,20 @@ class Command(BaseCommand):
             "--retry-failed",
             help="Journal (audit or report JSONL) from an earlier run: re-plan only "
             "its failed artists and those planned with no recorded outcome",
+        )
+        parser.add_argument(
+            "--merge-candidates",
+            help="Offline merge mode: a --report-file JSONL from this command's "
+            "dry-run. Merges the explicit --merge-holder rows into their tracked "
+            "artists; makes no provider call",
+        )
+        parser.add_argument(
+            "--merge-holder",
+            type=int,
+            action="append",
+            default=[],
+            help="Holder Artist pk to merge (repeatable; required with "
+            "--merge-candidates). Only a holder named here is touched",
         )
         parser.add_argument("--show", type=int, default=15)
         parser.add_argument("--report-file", help="Write every candidate as JSONL")
@@ -868,6 +927,9 @@ class Command(BaseCommand):
         )
         if holder.exists():
             return SKIP_HELD
+        retired_on = alias_owner_id(DEEZER, plan.new_deezer_id)
+        if retired_on is not None and retired_on != plan.artist_id:
+            return SKIP_HELD
         updated = Artist.objects.filter(
             pk=plan.artist_id, deezer_id=plan.stale_deezer_id
         ).update(deezer_id=plan.new_deezer_id)
@@ -1051,6 +1113,11 @@ class Command(BaseCommand):
             raise CommandError("--apply requires --audit-file")
         if not apply and audit_file:
             raise CommandError("--audit-file only applies with --apply")
+        if options["merge_holder"] and not options["merge_candidates"]:
+            raise CommandError("--merge-holder requires --merge-candidates")
+        if options["merge_candidates"]:
+            self._handle_merge(options)
+            return
 
         self._sleep = options["sleep"]
         self._max_albums = options["max_albums"]
@@ -1269,3 +1336,506 @@ class Command(BaseCommand):
                 self.stdout.write(
                     f"SONGS artist {plan.artist_id} {plan.name!r}: {flags}"
                 )
+
+    # -- merge mode ------------------------------------------------------
+
+    _merge_source: dict[str, str] = {}
+
+    def _merge_records(self, options: dict[str, Any]) -> list[ArtistPlan]:
+        """The named holders' merge candidates from a dry-run report, by artist pk."""
+        for name in ("retry_failed", "cache_file", "credits_audit"):
+            if options[name]:
+                flag = "--" + name.replace("_", "-")
+                raise CommandError(f"{flag} does not apply to merge mode")
+        wanted = set(options["merge_holder"])
+        if not wanted:
+            raise CommandError("--merge-candidates requires --merge-holder")
+        path = Path(options["merge_candidates"])
+        raw = path.read_bytes()
+        self._merge_source = {
+            "path": str(path),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+        known = {f.name for f in fields(ArtistPlan)}
+        found: dict[int, list[ArtistPlan]] = defaultdict(list)
+        for number, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise CommandError(f"{path}:{number}: not JSON") from exc
+            if not isinstance(record, dict) or record.get("status") != MERGE_CANDIDATE:
+                continue
+            holder_id = record.get("holder_artist_id")
+            if not _is_int(holder_id) or holder_id not in wanted:
+                continue
+            self._check_merge_record(record, f"{path}:{number}")
+            found[holder_id].append(
+                ArtistPlan(**{k: v for k, v in record.items() if k in known})
+            )
+        plans = []
+        for holder_id in sorted(wanted):
+            matches = [
+                p
+                for p in found.get(holder_id, [])
+                if not options["artist"] or p.artist_id in options["artist"]
+            ]
+            if len(matches) != 1:
+                raise CommandError(
+                    f"holder {holder_id}: expected exactly one merge_candidate "
+                    f"record in the report, found {len(matches)}"
+                )
+            plans.append(matches[0])
+        if len({p.artist_id for p in plans}) != len(plans):
+            raise CommandError("several holders name the same tracked artist")
+        return sorted(plans, key=lambda p: p.artist_id)
+
+    @staticmethod
+    def _check_merge_record(record: dict[str, Any], where: str) -> None:
+        """Refuse a candidate record that lacks anything the merge re-verifies."""
+        ints = ("artist_id", "stale_deezer_id", "new_deezer_id", "holder_artist_id")
+        lists = ("graph_songs", "evidence_tracks")
+        dicts = ("artist_preimage", "holder")
+        bad = (
+            [k for k in ints if not _is_int(record.get(k))]
+            + [k for k in lists if not isinstance(record.get(k), list) or not record[k]]
+            + [k for k in dicts if not isinstance(record.get(k), dict) or not record[k]]
+            + [k for k in ("name", "tier", "page_state") if k not in record]
+        )
+        if bad:
+            raise CommandError(f"{where}: merge_candidate record lacks {bad}")
+
+    def _handle_merge(self, options: dict[str, Any]) -> None:
+        apply = options["apply"]
+        plans = [
+            p for p in self._merge_records(options) if p.artist_id > options["after_id"]
+        ]
+        audit_ref = Path(options["audit_file"]).name if apply else ""
+        audit = (
+            self._open_private(
+                options["audit_file"],
+                {
+                    "record": "header",
+                    "command": "repair_stale_artist_ids",
+                    "mode": "merge_holders",
+                    "source_report": self._merge_source["path"],
+                    "source_report_sha256": self._merge_source["sha256"],
+                    "holders": sorted(options["merge_holder"]),
+                },
+            )
+            if apply
+            else None
+        )
+        report = (
+            self._open_private(options["report_file"])
+            if options["report_file"]
+            else None
+        )
+        journals = (audit, report)
+        self.stdout.write(
+            "APPLY (merge)"
+            if apply
+            else "DRY RUN (merge) — no changes made, no audit file written"
+        )
+        self.stdout.write(f"report sha256: {self._merge_source['sha256']}")
+        counts: Counter[str] = Counter()
+        examined = 0
+        last_id = options["after_id"]
+        blocked = False
+        stop_reason = "exception"
+        try:
+            for plan in plans:
+                examined += 1
+                outcome, detail, post = self._merge_pair(plan, audit, audit_ref)
+                result = {
+                    "record": "complete",
+                    "kind": "merge",
+                    "artist_id": plan.artist_id,
+                    "holder_artist_id": plan.holder_artist_id,
+                    "stale_deezer_id": plan.stale_deezer_id,
+                    "new_deezer_id": plan.new_deezer_id,
+                    "outcome": outcome,
+                    "detail": detail,
+                    "postimage": post,
+                }
+                if apply:
+                    # The outcome is durable before the cursor can pass the pair.
+                    self._write_and_sync(audit, result)
+                if report is not None:
+                    report.write(json.dumps(result, cls=DjangoJSONEncoder) + "\n")
+                    report.flush()
+                counts[outcome] += 1
+                self.stdout.write(
+                    f"  artist {plan.artist_id} <- holder {plan.holder_artist_id} "
+                    f"({plan.stale_deezer_id} -> {plan.new_deezer_id}): "
+                    f"{outcome}; {detail}"
+                )
+                if outcome == MERGE_VERIFY_FAILED:
+                    blocked = True
+                    stop_reason = outcome
+                    self._journal(
+                        journals,
+                        {
+                            "record": "failed",
+                            "artist_id": plan.artist_id,
+                            "outcome": outcome,
+                        },
+                    )
+                    break
+                if outcome in RETRYABLE_OUTCOMES:
+                    blocked = True
+                    self._journal(
+                        journals,
+                        {
+                            "record": "failed",
+                            "artist_id": plan.artist_id,
+                            "outcome": outcome,
+                        },
+                    )
+                elif not blocked:
+                    last_id = plan.artist_id
+            else:
+                stop_reason = "finished"
+        finally:
+            self._finish(options, journals, stop_reason, last_id, examined, counts)
+        self.stdout.write(f"merge pairs examined: {examined}")
+        for key in sorted(counts):
+            self.stdout.write(f"  {key}: {counts[key]}")
+
+    def _merge_pair(
+        self, plan: ArtistPlan, audit: Any, audit_ref: str
+    ) -> tuple[str, str, Optional[dict[str, Any]]]:
+        """One pair in its own transaction; every refusal rolls back its writes."""
+        try:
+            if audit is None:
+                return self._merge_locked(plan, None, audit_ref)
+            with transaction.atomic():
+                return self._merge_locked(plan, audit, audit_ref)
+        except MergeStop as stop:
+            return stop.outcome, stop.detail, None
+        except IntegrityError as exc:
+            return SKIP_HELD, f"integrity error {type(exc).__name__}", None
+        except OperationalError as exc:
+            cause = exc.__cause__
+            code = getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)
+            if code != LOCK_NOT_AVAILABLE:
+                raise
+            return SKIP_LOCKED, "a row is locked by another writer", None
+
+    def _merge_locked(
+        self, plan: ArtistPlan, audit: Any, audit_ref: str
+    ) -> tuple[str, str, Optional[dict[str, Any]]]:
+        state = self._merge_state(plan, lock=audit is not None)
+        self._merge_validate(plan, state)
+        record = self._merge_plan_record(plan, state, audit_ref)
+        links = state["holder_links"]
+        if audit is None:
+            ids = [link["id"] for link in links]
+            return (
+                MERGE_READY,
+                f"would move {len(ids)} contributor link(s) {ids}; tracked row keeps "
+                f"{len(state['before']['primary_song_ids'])} songs / "
+                f"{len(state['before']['album_ids'])} albums",
+                None,
+            )
+        # Nothing has been written yet: the full pre-image is durable first.
+        self._write_and_sync(audit, record)
+        self._merge_write(plan, state, audit_ref)
+        post = self._merge_verify(plan, state)
+        return MERGED, f"moved {len(links)} contributor link(s)", post
+
+    @staticmethod
+    def _holder_links(holder_id: int) -> list[dict[str, Any]]:
+        return list(
+            ContributingArtist.objects.filter(artist_id=holder_id)
+            .order_by("pk")
+            .values("id", "song_id", "artist_id")
+        )
+
+    @staticmethod
+    def _artist_full(artist: Artist) -> dict[str, Any]:
+        return {
+            f.attname: getattr(artist, f.attname) for f in Artist._meta.concrete_fields
+        }
+
+    @staticmethod
+    def _keeper_counts(keeper_id: int) -> dict[str, list[int]]:
+        def ids(queryset: Any) -> list[int]:
+            return sorted(queryset.values_list("pk", flat=True))
+
+        return {
+            "primary_song_ids": ids(Song.objects.filter(primary_artist_id=keeper_id)),
+            "album_ids": ids(Album.objects.filter(artist_id=keeper_id)),
+            "contributor_link_ids": ids(
+                ContributingArtist.objects.filter(artist_id=keeper_id)
+            ),
+        }
+
+    @staticmethod
+    def _duplicate_groups(keeper_id: int) -> list[dict[str, Any]]:
+        """Same-ISRC/same-album song groups: reported, never touched."""
+        groups: dict[tuple[str, int], list[int]] = defaultdict(list)
+        rows = Song.objects.filter(
+            primary_artist_id=keeper_id, isrc__isnull=False, album_id__isnull=False
+        ).values_list("pk", "isrc", "album_id")
+        for pk, isrc, album_id in rows:
+            groups[(isrc, album_id)].append(pk)
+        return [
+            {"isrc": isrc, "album_id": album_id, "song_ids": sorted(ids)}
+            for (isrc, album_id), ids in sorted(groups.items())
+            if len(ids) > 1
+        ]
+
+    @staticmethod
+    def _holder_references(holder_id: int) -> dict[str, int]:
+        """Every non-contributor reference to the holder (FK, M2M, generic, soft)."""
+        refs: dict[str, int] = {}
+        for rel in Artist._meta.related_objects:
+            if rel.related_model is ContributingArtist:
+                continue
+            # pylint: disable-next=protected-access
+            count = rel.related_model._default_manager.filter(
+                **{rel.field.name: holder_id}
+            ).count()
+            if count:
+                refs[f"{rel.related_model.__name__}.{rel.field.name}"] = count
+        generic = PendingMetadataUpdate.objects.filter(
+            content_type=ContentType.objects.get_for_model(Artist),
+            object_id=holder_id,
+        ).count()
+        if generic:
+            refs["PendingMetadataUpdate.content_object"] = generic
+        soft = TaskHistory.objects.filter(
+            entity_type="ARTIST", entity_id=str(holder_id)
+        ).count()
+        if soft:
+            refs["TaskHistory.entity_id"] = soft
+        return refs
+
+    def _merge_state(self, plan: ArtistPlan, lock: bool) -> dict[str, Any]:
+        """Lock (apply only) and read both artists' graph in one fixed order.
+
+        Order: alias lock (try) -> songs -> contributor rows -> artists, each by
+        ascending pk with NOWAIT, so the merge never waits while holding a lock.
+        The holder's links are read before and after the locks: a link added in
+        between could point at a song that is not locked.
+        """
+        keeper_id, holder_id = plan.artist_id, int(plan.holder_artist_id or 0)
+        if lock and not try_lock_aliases_exclusive():
+            raise MergeStop(SKIP_LOCKED, "alias lock held by a resolver")
+        first_links = self._holder_links(holder_id)
+        song_ids = sorted(
+            {s["id"] for s in plan.graph_songs} | {x["song_id"] for x in first_links}
+        )
+        songs = Song.objects.filter(pk__in=song_ids).order_by("pk")
+        artists = Artist.objects.filter(pk__in=[keeper_id, holder_id]).order_by("pk")
+        if not lock:
+            song_rows = list(songs)
+        else:
+            song_rows = list(songs.select_for_update(nowait=True))
+            list(
+                ContributingArtist.objects.select_for_update(nowait=True)
+                .filter(artist_id__in=[keeper_id, holder_id])
+                .order_by("pk")
+                .values_list("pk", flat=True)
+            )
+            artists = artists.select_for_update(nowait=True)
+        rows = {a.pk: a for a in artists}
+        keeper, holder = rows.get(keeper_id), rows.get(holder_id)
+        if keeper is None:
+            raise MergeStop(SKIP_CHANGED, "tracked artist row is gone")
+        if holder is None:
+            merged = (
+                keeper.deezer_id == plan.new_deezer_id
+                and alias_owner_id(DEEZER, plan.stale_deezer_id) == keeper_id
+            )
+            if merged:
+                raise MergeStop(ALREADY_MERGED, "live state already matches")
+            raise MergeStop(SKIP_CHANGED, "holder artist row is gone")
+        holder_links = self._holder_links(holder_id)
+        if holder_links != first_links:
+            raise MergeStop(SKIP_CHANGED, "holder links changed while locking")
+        return {
+            "keeper": keeper,
+            "holder": holder,
+            "songs": song_rows,
+            "holder_links": holder_links,
+            "keeper_links": set(
+                ContributingArtist.objects.filter(artist_id=keeper_id).values_list(
+                    "song_id", flat=True
+                )
+            ),
+            "before": self._keeper_counts(keeper_id),
+            "duplicate_groups": self._duplicate_groups(keeper_id),
+        }
+
+    def _merge_validate(self, plan: ArtistPlan, state: dict[str, Any]) -> None:
+        """Refuse unless the live graph still has exactly the audited merge shape."""
+        keeper, holder = state["keeper"], state["holder"]
+
+        def refuse(why: str) -> MergeStop:
+            return MergeStop(REFUSED_INELIGIBLE, why)
+
+        if plan.artist_preimage.get("deezer_id") != plan.stale_deezer_id:
+            raise refuse("record's tracked pre-image does not hold the stale id")
+        if plan.holder.get("deezer_id") != plan.new_deezer_id:
+            raise refuse("record's holder pre-image does not hold the active id")
+        if self._artist_preimage(keeper) != plan.artist_preimage:
+            raise MergeStop(SKIP_CHANGED, "tracked artist differs from the report")
+        if {"id": holder.pk, **self._artist_preimage(holder)} != plan.holder:
+            raise MergeStop(SKIP_CHANGED, "holder artist differs from the report")
+        if keeper.tracking_tier <= holder.tracking_tier:
+            raise refuse("tracked row must have a strictly higher tier than holder")
+        if normalize_artist_name(keeper.name) != normalize_artist_name(holder.name):
+            raise refuse("artist names are not the reviewed same-name pair")
+        if holder.gid or holder.youtube_id:
+            raise refuse("holder carries a Spotify or YouTube id that would be lost")
+        graph_ids = {s["id"] for s in plan.graph_songs}
+        tracked = [s for s in state["songs"] if s.pk in graph_ids]
+        if not self._graph_unchanged(plan, tracked, state["keeper_links"]):
+            raise MergeStop(SKIP_EVIDENCE_CHANGED, "graph or evidence changed")
+        if (
+            Song.objects.filter(primary_artist_id=holder.pk).exists()
+            or Album.objects.filter(artist_id=holder.pk).exists()
+        ):
+            raise refuse("holder owns songs or albums")
+        refs = self._holder_references(holder.pk)
+        if refs:
+            raise refuse(f"holder has other references {refs}")
+        link_songs = [link["song_id"] for link in state["holder_links"]]
+        if ContributingArtist.objects.filter(
+            artist_id=keeper.pk, song_id__in=link_songs
+        ).exists():
+            raise refuse("a holder link collides with an existing tracked link")
+        for retired in (plan.stale_deezer_id, plan.new_deezer_id):
+            if alias_owner_id(DEEZER, retired) is not None:
+                raise refuse(f"deezer id {retired} already has an alias")
+
+    def _merge_plan_record(
+        self, plan: ArtistPlan, state: dict[str, Any], audit_ref: str
+    ) -> dict[str, Any]:
+        graph_ids = {s["id"] for s in plan.graph_songs}
+        components = build_components(
+            self._rows_for_components([s for s in state["songs"] if s.pk in graph_ids])
+        )
+        matched, isrcs = evaluate_evidence(
+            components, plan.evidence_tracks, int(plan.new_deezer_id or 0)
+        )
+        moved = [link["id"] for link in state["holder_links"]]
+        before = state["before"]
+        return {
+            "record": "plan",
+            "kind": "merge",
+            "artist_id": plan.artist_id,
+            "holder_artist_id": plan.holder_artist_id,
+            "stale_deezer_id": plan.stale_deezer_id,
+            "new_deezer_id": plan.new_deezer_id,
+            "source_report": self._merge_source,
+            "source_record": asdict(plan),
+            "audit_ref": audit_ref,
+            "tracked_preimage": self._artist_full(state["keeper"]),
+            "holder_preimage": self._artist_full(state["holder"]),
+            "tracked_before": before,
+            "holder_links": state["holder_links"],
+            "holder_references": {},
+            "evidence": {
+                "matched_components": matched,
+                "candidate_isrcs": isrcs,
+                "component_song_ids": [c.song_ids for c in components],
+                "tracks": plan.evidence_tracks,
+            },
+            "aliases_before": [],
+            "alias_to_create": {
+                "provider": DEEZER,
+                "value": str(plan.stale_deezer_id),
+                "artist_id": plan.artist_id,
+                "merged_artist_id": plan.holder_artist_id,
+            },
+            "expected_after": {
+                "deezer_id": plan.new_deezer_id,
+                "primary_song_ids": before["primary_song_ids"],
+                "album_ids": before["album_ids"],
+                "contributor_link_ids": sorted(
+                    set(before["contributor_link_ids"]) | set(moved)
+                ),
+                "holder_deleted": True,
+            },
+            "unchanged_duplicate_groups": state["duplicate_groups"],
+        }
+
+    def _merge_write(
+        self, plan: ArtistPlan, state: dict[str, Any], audit_ref: str
+    ) -> None:
+        keeper_id, holder_id = plan.artist_id, int(plan.holder_artist_id or 0)
+        link_ids = [link["id"] for link in state["holder_links"]]
+        if link_ids:
+            moved = ContributingArtist.objects.filter(
+                pk__in=link_ids, artist_id=holder_id
+            ).update(artist_id=keeper_id)
+            if moved != len(link_ids):
+                raise MergeStop(
+                    MERGE_VERIFY_FAILED, f"moved {moved}/{len(link_ids)} links"
+                )
+        if ContributingArtist.objects.filter(
+            artist_id=holder_id
+        ).exists() or self._holder_references(holder_id):
+            raise MergeStop(MERGE_VERIFY_FAILED, "holder is still referenced")
+        _, deleted = state["holder"].delete()
+        if deleted != {Artist._meta.label: 1}:
+            raise MergeStop(MERGE_VERIFY_FAILED, f"holder delete cascaded {deleted}")
+        updated = Artist.objects.filter(
+            pk=keeper_id, deezer_id=plan.stale_deezer_id
+        ).update(deezer_id=plan.new_deezer_id)
+        if updated != 1:
+            raise MergeStop(SKIP_CHANGED, "tracked deezer id changed concurrently")
+        ArtistIdAlias.objects.create(
+            provider=DEEZER,
+            value=str(plan.stale_deezer_id),
+            artist_id=keeper_id,
+            merged_artist_id=holder_id,
+            audit_ref=audit_ref,
+        )
+
+    def _merge_verify(self, plan: ArtistPlan, state: dict[str, Any]) -> dict[str, Any]:
+        """Check the exact intended end state before commit; any miss rolls back."""
+        keeper_id, holder_id = plan.artist_id, int(plan.holder_artist_id or 0)
+        before, links = state["before"], state["holder_links"]
+        after = Artist.objects.get(pk=keeper_id)
+        counts = self._keeper_counts(keeper_id)
+        moved = list(
+            ContributingArtist.objects.filter(pk__in=[x["id"] for x in links])
+            .order_by("pk")
+            .values("id", "song_id", "artist_id")
+        )
+        alias_owner = alias_owner_id(DEEZER, plan.stale_deezer_id)
+        checks = {
+            "holder row deleted": not Artist.objects.filter(pk=holder_id).exists(),
+            "tracked row changed only in deezer_id": self._artist_full(after)
+            == {**self._artist_full(state["keeper"]), "deezer_id": plan.new_deezer_id},
+            "tracked songs unchanged": counts["primary_song_ids"]
+            == before["primary_song_ids"],
+            "tracked albums unchanged": counts["album_ids"] == before["album_ids"],
+            "tracked links gained exactly the moved links": counts[
+                "contributor_link_ids"
+            ]
+            == sorted(set(before["contributor_link_ids"]) | {x["id"] for x in links}),
+            "moved links keep id and song": moved
+            == [{**x, "artist_id": keeper_id} for x in links],
+            "duplicate groups untouched": self._duplicate_groups(keeper_id)
+            == state["duplicate_groups"],
+            "stale id free": not Artist.objects.filter(
+                deezer_id=plan.stale_deezer_id
+            ).exists(),
+            "alias resolves to tracked row": alias_owner == keeper_id,
+        }
+        failed = [name for name, ok in checks.items() if not ok]
+        if failed:
+            raise MergeStop(MERGE_VERIFY_FAILED, "; ".join(failed))
+        return {
+            "tracked": self._artist_full(after),
+            **counts,
+            "moved_links": moved,
+            "duplicate_groups": state["duplicate_groups"],
+            "alias": {"provider": DEEZER, "value": str(plan.stale_deezer_id)},
+        }

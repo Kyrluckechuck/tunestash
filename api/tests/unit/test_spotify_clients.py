@@ -5,12 +5,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 from downloader.downloader import SpotifyPlaylistClient
 from downloader.spotipy_tasks import (
-    MAX_RATE_LIMIT_WAIT_SECONDS,
+    MAX_VALID_RETRY_AFTER_SECONDS,
     LimitedRetry,
     OAuthSpotifyClient,
     PublicSpotifyClient,
+    RateLimitedHTTPAdapter,
     SpotifyClient,
     SpotifyRateLimitError,
+    create_limited_session,
 )
 
 
@@ -416,33 +418,22 @@ class TestLimitedRetry:
         result = retry.get_retry_after(mock_response)
         assert result == 60
 
-    def test_raises_on_excessive_retry_after(self) -> None:
-        """LimitedRetry should raise SpotifyRateLimitError for long waits."""
+    def test_allows_valid_six_hour_retry_after(self) -> None:
+        """A valid six-hour quota delay must not be rejected or shortened."""
         retry = LimitedRetry(total=3)
 
         mock_response = MagicMock()
         mock_response.headers = {"Retry-After": "21600"}
 
-        with pytest.raises(SpotifyRateLimitError) as exc_info:
-            retry.get_retry_after(mock_response)
+        assert retry.get_retry_after(mock_response) == 21600
 
-        assert exc_info.value.retry_after_seconds == 21600
-        assert "exceeds maximum wait" in str(exc_info.value)
-
-    def test_threshold_boundary(self) -> None:
-        """LimitedRetry should respect the exact threshold boundary."""
+    def test_no_300_second_cap_on_six_hour_retry_after(self) -> None:
+        """The old 300s fail-fast cap must not reject a valid quota delay."""
         retry = LimitedRetry(total=3)
-
+        assert MAX_VALID_RETRY_AFTER_SECONDS > 21600
         mock_response = MagicMock()
-        mock_response.headers = {"Retry-After": str(MAX_RATE_LIMIT_WAIT_SECONDS)}
-
-        result = retry.get_retry_after(mock_response)
-        assert result == MAX_RATE_LIMIT_WAIT_SECONDS
-
-        mock_response.headers = {"Retry-After": str(MAX_RATE_LIMIT_WAIT_SECONDS + 1)}
-
-        with pytest.raises(SpotifyRateLimitError):
-            retry.get_retry_after(mock_response)
+        mock_response.headers = {"Retry-After": "21600"}
+        assert retry.get_retry_after(mock_response) == 21600
 
     def test_handles_no_retry_after_header(self) -> None:
         """LimitedRetry should handle responses without Retry-After header."""
@@ -453,3 +444,50 @@ class TestLimitedRetry:
 
         result = retry.get_retry_after(mock_response)
         assert result is None
+
+
+class TestGateSafeAdapter:
+    """Every provider attempt must be admitted, and logs must be sanitized."""
+
+    def test_transport_retries_are_disabled(self) -> None:
+        """urllib3 must not retry under a single gate reservation."""
+        session = create_limited_session()
+        adapter = session.get_adapter("https://api.spotify.com")
+        assert isinstance(adapter, RateLimitedHTTPAdapter)
+        assert adapter.max_retries.total == 0
+        assert not adapter.max_retries.status_forcelist
+
+    def test_429_log_contains_no_query_or_path(self, caplog) -> None:
+        import logging
+
+        from downloader import spotify_gate as gate
+        from downloader.spotipy_tasks import RateLimitedHTTPAdapter
+
+        adapter = RateLimitedHTTPAdapter()
+        request = MagicMock()
+        request.url = "https://api.spotify.com/v1/search?q=secret+artist&type=track"
+        response = MagicMock()
+        response.status_code = 429
+        response.headers = {"Retry-After": "60"}
+        response.json.return_value = {"error": {"reason": "QUOTA_EXCEEDED"}}
+        response.request = request
+
+        with (
+            caplog.at_level(logging.WARNING),
+            patch.object(
+                gate,
+                "reserve",
+                return_value=gate.Admission(0.0, "permit"),
+            ),
+            patch.object(gate, "finish"),
+            patch(
+                "downloader.spotipy_tasks.requests.adapters.HTTPAdapter.send",
+                return_value=response,
+            ),
+        ):
+            adapter.send(request)
+
+        assert "secret" not in caplog.text
+        assert "/v1/search" not in caplog.text
+        assert "api.spotify.com" in caplog.text
+        assert "QUOTA_EXCEEDED" in caplog.text

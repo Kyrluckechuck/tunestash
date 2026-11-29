@@ -26,6 +26,14 @@ from django.db.models import Exists, OuterRef, Q
 
 from src.providers.metadata_base import ArtistCredit, TrackResult
 
+from .artist_aliases import (
+    DEEZER,
+    PROVIDER_BY_FIELD,
+    SPOTIFY,
+    alias_owner_id,
+    find_artist,
+    lock_aliases_shared,
+)
 from .models import Album, Artist, ContributingArtist, Song, TrackingTier
 
 if TYPE_CHECKING:
@@ -70,11 +78,11 @@ def is_ambiguous_artist_name(name: str) -> bool:
 
 def _find_by_ids(deezer_id: int | None, gid: str | None) -> Optional[Artist]:
     if deezer_id:
-        existing = Artist.objects.filter(deezer_id=deezer_id).first()
+        existing = find_artist(DEEZER, deezer_id)
         if existing:
             return existing
     if gid:
-        return Artist.objects.filter(gid=gid).first()
+        return find_artist(SPOTIFY, gid)
     return None
 
 
@@ -185,6 +193,9 @@ def _attach_id(candidate: Artist, field: str, value: Any) -> bool:
     """Conditionally set the provider id; False if another writer got there."""
     try:
         with transaction.atomic():
+            lock_aliases_shared()
+            if alias_owner_id(PROVIDER_BY_FIELD[field], value) is not None:
+                return False  # the id was retired onto another artist
             return bool(
                 Artist.objects.filter(
                     pk=candidate.pk, **{f"{field}__isnull": True}

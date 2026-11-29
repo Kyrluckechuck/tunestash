@@ -11,13 +11,21 @@ _API_CALL_DELAY_SECONDS = 0.5
 logger = logging.getLogger(__name__)
 
 
+class SpotifyPlaylistItemsUnavailable(RuntimeError):
+    """The playlist response has no item page.
+
+    Spotify omits playlist items for playlists the current user does not own
+    or collaborate on. Treating that as an empty track list would look like a
+    legitimate "all tracks removed" change to sync callers, so it is an error.
+    """
+
+
 class SpotifyPlaylistClient:
     """Lightweight Spotify client for playlist operations only.
 
     Used for playlist sync (snapshot change detection, track list fetching).
-    Uses two separate Spotipy clients to leverage independent rate limit buckets:
-    - public_client: Client Credentials flow for public playlists
-    - oauth_client: OAuth flow for private playlists
+    OAuth is preferred for private playlists; the public client is a fallback.
+    Both clients share one application-wide request gate in Spotipy's adapter.
     """
 
     def __init__(
@@ -54,11 +62,40 @@ class SpotifyPlaylistClient:
         """Check if at least one Spotify client is configured."""
         return self.spotipy_client is not None
 
-    def get_playlist(self, playlist_id: str) -> Dict[str, Any]:
-        """Get playlist with all tracks.
+    @staticmethod
+    def _page_key(playlist: Dict[str, Any]) -> str | None:
+        """Locate the playlist's item page in either the 2026 or legacy shape."""
+        for key in ("items", "tracks"):
+            page = playlist.get(key)
+            if isinstance(page, dict) and isinstance(page.get("items"), list):
+                return key
+        return None
 
-        Prefers OAuth client (can access both public and private playlists),
-        falls back to public client for unauthenticated users syncing public playlists.
+    @staticmethod
+    def _normalize_entry(entry: Any) -> Dict[str, Any] | None:
+        """Return one entry with both `item` and `track` keys, or None to skip.
+
+        `item` replaced `track` in 2026; entries can also be null, local files,
+        or episodes. Those carry no usable catalog metadata and are skipped.
+        """
+        if not isinstance(entry, dict):
+            return None
+        track = entry.get("item") or entry.get("track")
+        if not isinstance(track, dict) or not track.get("id"):
+            return None
+        if entry.get("is_local") or track.get("is_local"):
+            return None
+        if track.get("type") not in (None, "track"):
+            return None
+        return {**entry, "item": track, "track": track}
+
+    def get_playlist(self, playlist_id: str) -> Dict[str, Any]:
+        """Get a playlist with all usable tracks, in a shape both old and new
+        callers can read.
+
+        Spotify's 2026 response uses `items.items[].item`; older responses use
+        `tracks.items[].track`. Both are normalized into one page exposed under
+        both keys, so callers can read either without another migration.
         """
         if not self.is_available():
             raise RuntimeError("No Spotify client available")
@@ -66,7 +103,7 @@ class SpotifyPlaylistClient:
         playlist = None
         used_client = None
 
-        # Prefer OAuth client - it can access both public AND private playlists
+        # Prefer OAuth client - it can access both public and private playlists
         if self.public_client != self.spotipy_client:
             try:
                 playlist = self.spotipy_client.playlist(playlist_id)
@@ -82,13 +119,48 @@ class SpotifyPlaylistClient:
         if playlist is None:
             raise Exception(f"Failed to fetch playlist {playlist_id}")
 
-        # Paginate through all tracks using the same client that succeeded
-        playlist_iterator = used_client.next(playlist["tracks"])
-        while playlist_iterator is not None:
-            playlist["tracks"]["items"].extend(playlist_iterator["items"])
-            time.sleep(_API_CALL_DELAY_SECONDS)
-            playlist_iterator = used_client.next(playlist_iterator)
+        key = self._page_key(playlist)
+        if key is None and self.public_client != self.spotipy_client:
+            other = (
+                self.public_client
+                if used_client is self.spotipy_client
+                else self.spotipy_client
+            )
+            try:
+                candidate = other.playlist(playlist_id)
+                if self._page_key(candidate) is not None:
+                    playlist, used_client, key = (
+                        candidate,
+                        other,
+                        self._page_key(candidate),
+                    )
+            except Exception:
+                pass
+        if key is None:
+            raise SpotifyPlaylistItemsUnavailable(
+                f"Spotify did not return playlist items for {playlist_id}; "
+                "only playlists owned by (or shared with) the current user "
+                "expose their contents."
+            )
 
+        # Paginate through all items using the client that succeeded.
+        first_page = playlist[key]
+        normalized: list[Dict[str, Any]] = []
+        page = first_page
+        while True:
+            for entry in page.get("items") or []:
+                item = self._normalize_entry(entry)
+                if item is not None:
+                    normalized.append(item)
+            next_page = used_client.next(page) if page.get("next") else None
+            if next_page is None:
+                break
+            time.sleep(_API_CALL_DELAY_SECONDS)
+            page = next_page
+
+        unified = {**first_page, "items": normalized}
+        playlist[key] = unified
+        playlist["items" if key == "tracks" else "tracks"] = unified
         return playlist
 
     def get_playlist_snapshot_id(self, playlist_id: str) -> str | None:

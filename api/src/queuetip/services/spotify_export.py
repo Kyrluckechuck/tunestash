@@ -4,22 +4,26 @@ Lifecycle (mirrors PlaylistExportTarget's docstring):
   * One queuetip playlist → ONE Spotify playlist per (user, dest). Subsequent
     exports REPLACE the tracks of the same Spotify playlist; we never create
     a fresh playlist with a timestamped name.
-  * If the user deletes the Spotify playlist, Spotify's PUT-tracks endpoint
-    returns 404 → we mark the target REMOTE_DELETED, and the user must
-    explicitly re-create before pushing again.
+  * If the user deletes the Spotify playlist, the PUT-items endpoint returns
+    404 → we mark the target REMOTE_DELETED, and the user must explicitly
+    re-create before pushing again.
 """
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import logging
+import threading
+import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Callable, cast
 
 from django.utils import timezone
 
 import httpx
 from asgiref.sync import sync_to_async
+from downloader import spotify_gate
 
 from queuetip.models import (
     Account,
@@ -28,6 +32,7 @@ from queuetip.models import (
     PlaylistExportTarget,
 )
 
+from .. import spotify_admission
 from ..crypto import decrypt_token, encrypt_token
 from ..errors import NotFoundError
 from ..spotify_oauth import (
@@ -43,9 +48,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TOKEN_REFRESH_LEEWAY_SECONDS = 60
-TRACK_BATCH_SIZE = 100
-PREFLIGHT_BATCH_SIZE = 50  # Spotify /v1/tracks allows up to 50 ids per request
+TRACK_BATCH_SIZE = 100  # POST /playlists/{id}/items documents a maximum of 100.
 EXPIRED_SPOTIFY_SERVICE_USER_ID = "__spotify_auth_expired__"
+
+# Batch GET /tracks was removed in 2026 Development Mode. Validation uses
+# bounded individual GET /tracks/{id} calls, cached per gid to avoid fanout.
+TRACK_VALID_CACHE_MAX = 512
+TRACK_VALID_CACHE_TTL_SECONDS = 3600
+_track_valid_cache: dict[str, tuple[float, bool]] = {}
 
 
 class SpotifyExportError(Exception):
@@ -57,6 +67,111 @@ class RemotePlaylistDeletedError(SpotifyExportError):
     no longer exists. Per lifecycle Principle 2, automation halts and the
     user must explicitly recreate.
     """
+
+
+class _AdmissionError(SpotifyExportError):
+    """The shared gate refused or could not admit an export request."""
+
+
+def _admit(cancel_event: Any = None, claim_check: Any = None) -> Any:
+    """Return a gate admission holding a real permit, or raise sending nothing."""
+    try:
+        return spotify_admission.admit(cancel_event, claim_check)
+    except spotify_admission.AdmissionCancelled as exc:
+        raise SpotifyExportError(str(exc)) from exc
+    except spotify_admission.AdmissionRefused as exc:  # fail closed
+        raise _AdmissionError(str(exc)) from exc
+
+
+def _finish(admission: Any, response: httpx.Response | None = None) -> None:
+    """Release the permit and record any shared 429 block."""
+    status_code = response.status_code if response is not None else None
+    retry_after = (
+        response.headers.get("Retry-After")
+        if response is not None and hasattr(response, "headers")
+        else None
+    )
+    reason = None
+    if status_code == 429 and response is not None:
+        try:
+            reason = (response.json().get("error") or {}).get("reason")
+        except (ValueError, AttributeError, TypeError):
+            reason = None
+    spotify_gate.finish(
+        admission, status_code=status_code, retry_after=retry_after, reason=reason
+    )
+
+
+def _request(
+    method: str,
+    url: str,
+    *,
+    cancel_event: Any = None,
+    claim_check: Any = None,
+    **kwargs: Any,
+) -> httpx.Response:
+    """Make one gated request; release the permit exactly once in all paths."""
+    callers: dict[str, Callable[..., httpx.Response]] = {
+        "GET": httpx.get,
+        "POST": httpx.post,
+        "PUT": httpx.put,
+    }
+    caller = callers.get(method)
+    # _admit re-checks the claim after the permit is held, immediately before
+    # the send, and releases the permit itself when it refuses.
+    admission = _admit(cancel_event, claim_check)
+    response: httpx.Response | None = None
+    try:
+        response = (
+            caller(url, **kwargs)
+            if caller is not None
+            else httpx.request(method, url, **kwargs)
+        )
+    except httpx.HTTPError as exc:
+        raise SpotifyExportError(
+            f"Spotify request failed: {exc.__class__.__name__}"
+        ) from exc
+    finally:
+        _finish(admission, response)
+    return response
+
+
+def _track_exists(
+    gid: str,
+    access_token: str,
+    *,
+    cancel_event: Any = None,
+    claim_check: Any = None,
+) -> bool | None:
+    """Return True/False for a gid, or None when Spotify refuses the lookup.
+
+    Results are cached briefly so repeated exports of the same songs do not
+    fan out quota. A 404 (stale id) is not cached, so a re-added track can be
+    picked up on the next export.
+    """
+    now = time.monotonic()
+    cached = _track_valid_cache.get(gid)
+    if cached and now - cached[0] < TRACK_VALID_CACHE_TTL_SECONDS:
+        return cached[1]
+    response = _request(
+        "GET",
+        f"{SPOTIFY_API_BASE}/tracks/{gid}",
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=15.0,
+        cancel_event=cancel_event,
+        claim_check=claim_check,
+    )
+    if response.status_code == 404:
+        return False
+    if response.status_code != 200:
+        raise SpotifyExportError(
+            f"Spotify track validation failed for {gid}: HTTP {response.status_code}"
+        )
+    if len(_track_valid_cache) >= TRACK_VALID_CACHE_MAX:
+        oldest = min(_track_valid_cache, key=lambda k: _track_valid_cache[k][0])
+        _track_valid_cache.pop(oldest, None)
+    _track_valid_cache[gid] = (now, True)
+    return True
 
 
 @dataclass
@@ -106,41 +221,81 @@ class SpotifyExportService:
             )
 
         playlist = cast(Playlist, target.playlist)
+        # guard.stop is the same threading.Event the heartbeat uses; setting it
+        # on asyncio cancellation lets synchronous worker threads observe the
+        # cancel before they send anything to Spotify.
+        cancel_event = guard.stop if guard is not None else threading.Event()
+
+        def _claim_ok() -> bool:
+            if cancel_event.is_set():
+                return False
+            if guard is not None:
+                return bool(guard.is_active())
+            return bool(PlaylistExportTarget.objects.filter(pk=target.pk).exists())
+
+        def _remote_args() -> dict[str, Any]:
+            return {"cancel_event": cancel_event, "claim_check": _claim_ok}
+
         access_token = await _ensure_fresh_token(link)
 
-        # Roll the selection engine over the playlist's current contributions
-        # — each push is a fresh random curation (queuetip's core mechanic).
-        # We push the rolled subset, not every contribution.
-        from .roll import roll_playlist
+        # Sync steps run as futures so a cancelled export can wait for a step
+        # already in a worker thread (e.g. a create that was already sent)
+        # instead of losing its result and orphaning the remote.
+        inflight: set["asyncio.Future[Any]"] = set()
 
-        roll = await sync_to_async(roll_playlist)(
-            playlist,
-            account=cast(Account, target.account),
-            exclude_my_downvotes=target.exclude_my_downvotes,
-            min_score_threshold=target.min_score_threshold,
-            target_size_override=target.target_size_override,
-            unique_versions_only=target.unique_versions_only,
-        )
+        def _spawn(fn: Any, *args: Any, **kwargs: Any) -> "asyncio.Future[Any]":
+            fut = asyncio.ensure_future(sync_to_async(fn)(*args, **kwargs))
+            inflight.add(fut)
+            fut.add_done_callback(inflight.discard)
+            return fut
 
-        # Enrich the rolled songs missing a gid (ISRC → Spotify bridge).
-        await _enrich_songs_missing_gids(roll.song_ids)
+        try:
+            # Roll the selection engine over the playlist's current contributions
+            # — each push is a fresh random curation (queuetip's core mechanic).
+            # We push the rolled subset, not every contribution.
+            from .roll import roll_playlist
 
-        candidates, skipped_titles = await sync_to_async(_collect_song_candidates)(
-            roll.song_ids
-        )
-        valid_uris, stale_titles = await sync_to_async(_validate_and_collect_uris)(
-            access_token, candidates
-        )
+            roll = await sync_to_async(roll_playlist)(
+                playlist,
+                account=cast(Account, target.account),
+                exclude_my_downvotes=target.exclude_my_downvotes,
+                min_score_threshold=target.min_score_threshold,
+                target_size_override=target.target_size_override,
+                unique_versions_only=target.unique_versions_only,
+            )
+
+            # Enrich the rolled songs missing a gid (ISRC → Spotify bridge),
+            # fenced by the same cancel/claim token as the later remote calls.
+            await _enrich_songs_missing_gids(roll.song_ids, **_remote_args())
+
+            candidates, skipped_titles = await sync_to_async(_collect_song_candidates)(
+                roll.song_ids
+            )
+            valid_uris, stale_titles = await asyncio.shield(
+                _spawn(
+                    _validate_and_collect_uris,
+                    access_token,
+                    candidates,
+                    **_remote_args(),
+                )
+            )
+        except asyncio.CancelledError:
+            cancel_event.set()
+            raise
         skipped_titles.extend(stale_titles)
 
         async def _write(fields: dict[str, Any]) -> bool:
             if guard is not None:
-                return bool(await sync_to_async(guard.write_target)(**fields))
-            return await sync_to_async(
-                lambda: bool(
-                    PlaylistExportTarget.objects.filter(pk=target.pk).update(**fields)
+                return bool(await asyncio.shield(_spawn(guard.write_target, **fields)))
+            return bool(
+                await asyncio.shield(
+                    _spawn(
+                        lambda: PlaylistExportTarget.objects.filter(
+                            pk=target.pk
+                        ).update(**fields)
+                    )
                 )
-            )()
+            )
 
         async def _active() -> bool:
             if guard is not None:
@@ -172,17 +327,56 @@ class SpotifyExportService:
                 access_token, created_playlist_id
             )
 
+        create_fut: "asyncio.Future[Any] | None" = None
+
+        async def _settle_after_cancel() -> None:
+            """Wait out in-flight steps, then best-effort clean up a remote this
+            attempt created. A remote already persisted on the target (possibly
+            adopted by a newer generation) is never deleted."""
+            nonlocal created_playlist_id, persisted
+            pending = [f for f in inflight if not f.done()]
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            if (
+                created_playlist_id is None
+                and create_fut is not None
+                and create_fut.done()
+                and not create_fut.cancelled()
+                and create_fut.exception() is None
+            ):
+                created_playlist_id = create_fut.result()[1]
+            if not created_playlist_id:
+                return
+            try:
+                persisted = await sync_to_async(_remote_persisted)(
+                    target.pk, created_playlist_id
+                )
+                await _cleanup()
+            except Exception as exc:  # pylint: disable=broad-except
+                logger.warning("[EXPORT] Cancel cleanup skipped: %s", exc)
+
         try:
             if not await _active():
                 raise SpotifyExportError("Sync target was removed.")
             if target.remote_playlist_id:
-                playlist_url = await sync_to_async(_replace_tracks)(
-                    access_token, target.remote_playlist_id, valid_uris
+                playlist_url = await asyncio.shield(
+                    _spawn(
+                        _replace_tracks,
+                        access_token,
+                        target.remote_playlist_id,
+                        valid_uris,
+                        **_remote_args(),
+                    )
                 )
             else:
-                playlist_url, created_playlist_id = await sync_to_async(
-                    _create_playlist
-                )(access_token, link.service_user_id, playlist.name)
+                create_fut = _spawn(
+                    _create_playlist,
+                    access_token,
+                    link.service_user_id,
+                    playlist.name,
+                    **_remote_args(),
+                )
+                playlist_url, created_playlist_id = await asyncio.shield(create_fut)
                 # Persist before adding tracks: a later failure must retry this
                 # playlist, not create a second remote.
                 if not await _write({"remote_playlist_id": created_playlist_id}):
@@ -190,14 +384,26 @@ class SpotifyExportService:
                     raise SpotifyExportError("Sync target was removed.")
                 target.remote_playlist_id = created_playlist_id
                 persisted = True
-                await sync_to_async(_add_tracks_in_batches)(
-                    access_token, created_playlist_id, valid_uris
+                await asyncio.shield(
+                    _spawn(
+                        _add_tracks_in_batches,
+                        access_token,
+                        created_playlist_id,
+                        valid_uris,
+                        **_remote_args(),
+                    )
                 )
                 created_new = True
             # Re-fence after remote mutation before any final persistence.
             if not await _active():
                 await _cleanup()
                 raise SpotifyExportError("Sync target was removed.")
+        except asyncio.CancelledError:
+            # Stop any in-flight sync helper before it can send, then settle
+            # (capture a just-created remote, clean up) before propagating.
+            cancel_event.set()
+            await asyncio.shield(_settle_after_cancel())
+            raise
         except RemotePlaylistDeletedError:
             await sync_to_async(_mark_remote_deleted)(target, guard)
             raise
@@ -231,9 +437,24 @@ class SpotifyExportService:
 # ── Helpers (sync — wrapped by callers as needed) ────────────────────────────
 
 
-async def _enrich_songs_missing_gids(song_ids: list[int]) -> None:
+def _remote_persisted(target_pk: int, remote_id: str) -> bool:
+    """True when the target row currently records this remote playlist."""
+    return PlaylistExportTarget.objects.filter(
+        pk=target_pk, remote_playlist_id=remote_id
+    ).exists()
+
+
+async def _enrich_songs_missing_gids(
+    song_ids: list[int],
+    *,
+    cancel_event: Any = None,
+    claim_check: Any = None,
+) -> None:
     """Enrich the given songs' missing gids before pushing (ISRC → Spotify).
-    Operates on a rolled selection's song ids rather than a snapshot."""
+    Operates on a rolled selection's song ids rather than a snapshot.
+
+    The cancel/claim fence is checked before every song, outside the
+    per-song error swallowing, so a lost claim stops further provider work."""
     from library_manager.models import Song as SongModel
     from src.queuetip.enrichment import enrich_song_cross_platform
 
@@ -242,6 +463,12 @@ async def _enrich_songs_missing_gids(song_ids: list[int]) -> None:
     )()
     for song in songs:
         if not (song.gid or "").strip():
+            if await sync_to_async(spotify_admission.cancelled)(
+                cancel_event, claim_check
+            ):
+                raise SpotifyExportError(
+                    "Sync target was cancelled or removed during enrichment"
+                )
             try:
                 await sync_to_async(enrich_song_cross_platform)(song)
             except Exception as exc:  # pylint: disable=broad-except
@@ -279,59 +506,29 @@ def _collect_song_candidates(
 def _validate_and_collect_uris(
     access_token: str,
     candidates: list[tuple[int, str, str]],
+    *,
+    cancel_event: Any = None,
+    claim_check: Any = None,
 ) -> tuple[list[str], list[str]]:
-    """Validate gids via /v1/tracks?ids=... (batches of 50).
+    """Validate gids with bounded individual lookups (batch GET /tracks is gone).
 
-    Spotify returns null in the tracks array for gids that no longer exist.
-    Those are treated as stale and moved to skipped_titles.
-
-    Returns (valid_uris, stale_titles).
+    A 404 means a stale id; any other non-200 response is an error, never a
+    silent "valid" or "stale" decision that could wipe a playlist.
     """
-    if not candidates:
-        return [], []
-
     valid_uris: list[str] = []
     stale_titles: list[str] = []
 
-    for start in range(0, len(candidates), PREFLIGHT_BATCH_SIZE):
-        batch = candidates[start : start + PREFLIGHT_BATCH_SIZE]
-        gids = [gid for _, gid, _ in batch]
-        labels = {gid: label for _, gid, label in batch}
-
-        try:
-            response = httpx.get(
-                f"{SPOTIFY_API_BASE}/tracks",
-                params={"ids": ",".join(gids)},
-                headers={"Authorization": f"Bearer {access_token}"},
-                timeout=15.0,
-            )
-            if response.status_code != 200:
-                logger.warning(
-                    "[EXPORT] Pre-flight /v1/tracks returned %s — treating batch as valid",
-                    response.status_code,
-                )
-                # Don't skip on API errors; fall through to add the batch as-is.
-                for _, gid, _ in batch:
-                    valid_uris.append(f"spotify:track:{gid}")
-                continue
-
-            payload = dict(response.json())
-            tracks_list = list(payload.get("tracks") or [])
-        except Exception as exc:  # pylint: disable=broad-except
-            logger.warning(
-                "[EXPORT] Pre-flight validation failed: %s — skipping check", exc
-            )
-            for _, gid, _ in batch:
-                valid_uris.append(f"spotify:track:{gid}")
-            continue
-
-        for i, item in enumerate(tracks_list):
-            gid = gids[i]
-            if item is None:
-                stale_titles.append(labels[gid])
-                logger.debug("[EXPORT] Stale gid dropped: %s", gid)
-            else:
-                valid_uris.append(f"spotify:track:{gid}")
+    for _, gid, label in candidates:
+        exists = _track_exists(
+            gid, access_token, cancel_event=cancel_event, claim_check=claim_check
+        )
+        if exists is None:
+            raise SpotifyExportError(f"Spotify could not validate track {gid}")
+        if exists:
+            valid_uris.append(f"spotify:track:{gid}")
+        else:
+            stale_titles.append(label)
+            logger.debug("[EXPORT] Stale gid dropped: %s", gid)
 
     return valid_uris, stale_titles
 
@@ -419,9 +616,11 @@ def _target_write(
 def _best_effort_delete_remote(access_token: str, playlist_id: str) -> None:
     """Best-effort cleanup of a remote playlist created by this attempt."""
     try:
-        response = httpx.delete(
-            f"{SPOTIFY_API_BASE}/playlists/{playlist_id}/followers",
+        response = _request(
+            "DELETE",
+            f"{SPOTIFY_API_BASE}/me/library",
             headers={"Authorization": f"Bearer {access_token}"},
+            json={"uris": [f"spotify:playlist:{playlist_id}"]},
             timeout=15.0,
         )
         if response.status_code not in (200, 204):
@@ -488,71 +687,78 @@ def _mark_remote_deleted(
     )
 
 
-def _replace_tracks(access_token: str, playlist_id: str, uris: list[str]) -> str:
-    """Replace all tracks on an existing Spotify playlist with the given URIs.
+def _replace_tracks(
+    access_token: str,
+    playlist_id: str,
+    uris: list[str],
+    *,
+    cancel_event: Any = None,
+    claim_check: Any = None,
+) -> str:
+    """Replace all items on an existing Spotify playlist with the given URIs.
 
-    Spotify's PUT /v1/playlists/{id}/tracks accepts up to 100 URIs atomically.
-    For lists larger than 100, the first batch PUTs (replace), subsequent
-    batches POST (append).
-
-    Returns the playlist's external URL.
-
-    Raises RemotePlaylistDeletedError on 404 — the user deleted the playlist.
+    PUT /playlists/{id}/items accepts up to 100 URIs atomically; larger lists
+    are appended with POST /items. A 404 means the user deleted the playlist.
     """
-    if not uris:
-        # Replace with an empty list.
-        response = httpx.put(
-            f"{SPOTIFY_API_BASE}/playlists/{playlist_id}/tracks",
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/json",
-            },
-            json={"uris": []},
-            timeout=15.0,
-        )
-        if response.status_code == 404:
-            raise RemotePlaylistDeletedError(playlist_id)
-        if response.status_code not in (200, 201):
-            raise SpotifyExportError(
-                f"Replacing Spotify playlist tracks failed: "
-                f"{response.status_code} {response.text}"
-            )
-        return f"https://open.spotify.com/playlist/{playlist_id}"
-
     first_batch = uris[:TRACK_BATCH_SIZE]
-    response = httpx.put(
-        f"{SPOTIFY_API_BASE}/playlists/{playlist_id}/tracks",
+    response = _request(
+        "PUT",
+        f"{SPOTIFY_API_BASE}/playlists/{playlist_id}/items",
         headers={
             "Authorization": f"Bearer {access_token}",
             "Content-Type": "application/json",
         },
         json={"uris": first_batch},
         timeout=15.0,
+        cancel_event=cancel_event,
+        claim_check=claim_check,
     )
     if response.status_code == 404:
         raise RemotePlaylistDeletedError(playlist_id)
     if response.status_code not in (200, 201):
         raise SpotifyExportError(
-            f"Replacing Spotify playlist tracks failed: "
+            f"Replacing Spotify playlist items failed: "
             f"{response.status_code} {response.text}"
         )
 
     # Spotify caps PUT at 100 URIs. For larger playlists, append remainder.
     if len(uris) > TRACK_BATCH_SIZE:
-        _add_tracks_in_batches(access_token, playlist_id, uris[TRACK_BATCH_SIZE:])
+        _add_tracks_in_batches(
+            access_token,
+            playlist_id,
+            uris[TRACK_BATCH_SIZE:],
+            cancel_event=cancel_event,
+            claim_check=claim_check,
+        )
 
     return f"https://open.spotify.com/playlist/{playlist_id}"
 
 
-def _create_playlist(access_token: str, user_id: str, name: str) -> tuple[str, str]:
-    response = httpx.post(
-        f"{SPOTIFY_API_BASE}/users/{user_id}/playlists",
+def _create_playlist(
+    access_token: str,
+    user_id: str,
+    name: str,
+    *,
+    cancel_event: Any = None,
+    claim_check: Any = None,
+) -> tuple[str, str]:
+    """Create a playlist for the current user (POST /me/playlists).
+
+    `user_id` is retained in the signature for callers; the removed
+    POST /users/{user_id}/playlists endpoint is never used.
+    """
+    del user_id
+    response = _request(
+        "POST",
+        f"{SPOTIFY_API_BASE}/me/playlists",
         headers={
             "Authorization": f"Bearer {access_token}",
             "Content-Type": "application/json",
         },
         json={"name": name, "public": False, "description": "Created by Queuetip"},
         timeout=15.0,
+        cancel_event=cancel_event,
+        claim_check=claim_check,
     )
     if response.status_code not in (200, 201):
         raise SpotifyExportError(
@@ -567,23 +773,31 @@ def _create_playlist(access_token: str, user_id: str, name: str) -> tuple[str, s
 
 
 def _add_tracks_in_batches(
-    access_token: str, playlist_id: str, uris: list[str]
+    access_token: str,
+    playlist_id: str,
+    uris: list[str],
+    *,
+    cancel_event: Any = None,
+    claim_check: Any = None,
 ) -> None:
     if not uris:
         return
     for start in range(0, len(uris), TRACK_BATCH_SIZE):
         batch = uris[start : start + TRACK_BATCH_SIZE]
-        response = httpx.post(
-            f"{SPOTIFY_API_BASE}/playlists/{playlist_id}/tracks",
+        response = _request(
+            "POST",
+            f"{SPOTIFY_API_BASE}/playlists/{playlist_id}/items",
             headers={
                 "Authorization": f"Bearer {access_token}",
                 "Content-Type": "application/json",
             },
             json={"uris": batch},
             timeout=15.0,
+            cancel_event=cancel_event,
+            claim_check=claim_check,
         )
         if response.status_code not in (200, 201):
             raise SpotifyExportError(
-                f"Adding tracks to Spotify playlist failed: "
+                f"Adding items to Spotify playlist failed: "
                 f"{response.status_code} {response.text}"
             )

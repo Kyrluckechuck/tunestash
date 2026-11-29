@@ -6,6 +6,7 @@ from django.db.models import F, Q
 
 from asgiref.sync import sync_to_async
 
+from library_manager.artist_aliases import DEEZER, find_artist
 from library_manager.models import Album as DjangoAlbum
 from library_manager.models import Artist as DjangoArtist
 
@@ -39,7 +40,7 @@ class AlbumService(BaseService[Album]):
             # or another id is a different row, never adopted by name.
             artist = await sync_to_async(
                 lambda: (
-                    DjangoArtist.objects.filter(deezer_id=artist_deezer_id).first()
+                    find_artist(DEEZER, artist_deezer_id)
                     if artist_deezer_id
                     else DjangoArtist.objects.filter(
                         name__iexact=album_data.artist_name

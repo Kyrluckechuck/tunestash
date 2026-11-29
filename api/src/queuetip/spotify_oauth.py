@@ -28,8 +28,10 @@ from typing import Any
 from django.core import signing
 
 import httpx
+from downloader import spotify_gate
 
 from src.app_settings.registry import get_setting
+from src.queuetip import spotify_admission
 
 OAUTH_AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 OAUTH_TOKEN_URL = "https://accounts.spotify.com/api/token"
@@ -185,10 +187,34 @@ def is_hard_refresh_error(exc: Exception) -> bool:
 
 
 def get_spotify_user_id(access_token: str) -> str:
-    response = httpx.get(
-        f"{SPOTIFY_API_BASE}/me",
-        headers={"Authorization": f"Bearer {access_token}"},
-        timeout=10.0,
+    """Fetch the current Spotify user through the shared Web API gate."""
+    # One attempt, never retried with a refreshed token here: a retry would be
+    # a second Web API request and must pass the gate on its own.
+    try:
+        admission = spotify_admission.admit()
+    except spotify_admission.AdmissionRefused as exc:
+        raise SpotifyOAuthError(f"Spotify request gate: {exc}") from exc
+    try:
+        response = httpx.get(
+            f"{SPOTIFY_API_BASE}/me",
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=10.0,
+        )
+    except BaseException:
+        spotify_gate.finish(admission)
+        raise
+    reason = None
+    retry_after = response.headers.get("Retry-After")
+    if response.status_code == 429:
+        try:
+            reason = (response.json().get("error") or {}).get("reason")
+        except (ValueError, AttributeError, TypeError):
+            reason = None
+    spotify_gate.finish(
+        admission,
+        status_code=response.status_code,
+        retry_after=retry_after,
+        reason=reason,
     )
     if response.status_code != 200:
         raise SpotifyOAuthError(

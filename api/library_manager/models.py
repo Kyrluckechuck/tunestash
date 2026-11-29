@@ -8,7 +8,7 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
-from django.db import models
+from django.db import models, transaction
 from django.db.models import F, IntegerChoices, QuerySet, Sum, TextChoices
 from django.utils import timezone
 
@@ -159,6 +159,20 @@ class Artist(models.Model):
                 f"Invalid Spotify artist GID: '{self.gid}'. "
                 f"Expected 22-character base62 ID, got {len(self.gid)}-character string."
             )
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Refuse to write a provider id that was retired onto another artist."""
+        from library_manager.artist_aliases import PROVIDER_BY_FIELD, ensure_not_retired
+
+        written = set(PROVIDER_BY_FIELD)
+        if kwargs.get("update_fields") is not None:
+            written &= set(kwargs["update_fields"])
+        if not written:
+            super().save(*args, **kwargs)
+            return
+        with transaction.atomic():
+            ensure_not_retired(self, written)
+            super().save(*args, **kwargs)
 
     @property
     def number_songs(self) -> int:
@@ -608,6 +622,43 @@ class Song(models.Model):
             f"name: {self.name} | gid: {gid_display} "
             f"| primary_artist: '{self.primary_artist}'"
         )
+
+
+class ArtistIdAlias(models.Model):
+    """A provider artist id retired in favour of a surviving Artist row.
+
+    Written when a duplicate row is merged away so a later credit carrying the
+    retired id resolves to ``artist`` instead of recreating the duplicate. The
+    foreign key is PROTECT: deleting the survivor must move its aliases first.
+    """
+
+    provider: models.CharField = models.CharField(
+        max_length=20,
+        choices=[("deezer", "Deezer"), ("spotify", "Spotify"), ("youtube", "YouTube")],
+    )
+    value: models.CharField = models.CharField(max_length=120)
+    artist: models.ForeignKey = models.ForeignKey(
+        Artist, on_delete=models.PROTECT, related_name="id_aliases"
+    )
+    merged_artist_id: models.BigIntegerField = models.BigIntegerField(
+        null=True, blank=True, help_text="Primary key of the row merged away"
+    )
+    audit_ref: models.CharField = models.CharField(
+        max_length=255, blank=True, default=""
+    )
+    created_at: models.DateTimeField = models.DateTimeField(auto_now_add=True)
+
+    class Meta(TypedModelMeta):
+        app_label = "library_manager"
+        db_table = "artist_id_alias"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["provider", "value"], name="uniq_artist_id_alias"
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.provider}:{self.value} -> artist {self.artist_id}"
 
 
 class ContributingArtist(models.Model):
@@ -2171,3 +2222,37 @@ class CachedStat(models.Model):
 
     def __str__(self) -> str:
         return f"{self.key}: {self.value}"
+
+
+class SpotifyGateState(models.Model):
+    """Singleton state for the shared, cross-process Spotify request gate.
+
+    The logic lives in ``downloader.spotify_gate``; the model lives here so
+    Django's app registry and migrations see it like any other model. Usage
+    counters are never reset on a 429 — a block is recorded separately in
+    ``blocked_until``. See migration 0058.
+    """
+
+    id: models.BigAutoField = models.BigAutoField(primary_key=True)
+    key: models.CharField = models.CharField(
+        max_length=50, unique=True, default="spotify_request_gate"
+    )
+    started_at: models.DateTimeField = models.DateTimeField(null=True, blank=True)
+    rolling_starts: models.JSONField = models.JSONField(default=list)
+    # Live reservations: {permit_token: lease_expiry_iso}. Each HTTP attempt
+    # owns one token so overlapping permits can be released independently.
+    permits: models.JSONField = models.JSONField(default=dict)
+    usage_count: models.IntegerField = models.IntegerField(default=0)
+    blocked_until: models.DateTimeField = models.DateTimeField(null=True, blank=True)
+    block_reason: models.CharField = models.CharField(max_length=32, default="")
+    blocked_at: models.DateTimeField = models.DateTimeField(null=True, blank=True)
+
+    ROLLING_WINDOW_SECONDS = 30
+    MAX_STARTS_PER_WINDOW = 25
+    MIN_START_SPACING_SECONDS = 0.2
+    MAX_IN_FLIGHT = 4
+    LEASE_SECONDS = 60
+
+    class Meta(TypedModelMeta):
+        app_label = "library_manager"
+        db_table = "spotify_request_gate"

@@ -32,7 +32,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, transaction
 
 from library_manager.models import Album
-from library_manager.spotify_budget import SpotifyBudget
+from library_manager.spotify_budget import BulkStopped, SpotifyBudget
 
 REPAIRABLE = "repairable"
 ALREADY_CORRECT = "already_correct"
@@ -208,7 +208,10 @@ class Command(BaseCommand):
         if client is None:
             raise LookupFailed("Spotify client unavailable")
         try:
-            return dict(client.album(gid) or {})
+            with self._budget.bulk_spotify():
+                return dict(client.album(gid) or {})
+        except BulkStopped:
+            raise
         except Exception as exc:  # pylint: disable=broad-exception-caught
             raise LookupFailed(str(exc)) from exc
 
@@ -567,6 +570,11 @@ class Command(BaseCommand):
                 if batches % 20 == 0:
                     self._save_cache(options["cache_file"])
                 self.stdout.write(f"batch done; committed_id={committed_id}")
+        except BulkStopped as exc:
+            # Bulk work stops at the first deferral; the unchanged cursor lets
+            # a later run resume the interrupted batch cleanly.
+            self.stdout.write(f"Spotify bulk work stopped by shared gate: {exc}")
+            blocked = True
         finally:
             self._save_cache(options["cache_file"])
             if audit_handle is not None:

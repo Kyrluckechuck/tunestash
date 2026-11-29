@@ -20,6 +20,7 @@ from django.db.models import Count
 from library_manager.models import (
     Album,
     Artist,
+    ArtistIdAlias,
     ContributingArtist,
     ExternalListTrack,
     Song,
@@ -256,7 +257,8 @@ def _merge_artist(source: Artist, target: Artist, stdout: object) -> dict:
             and target.deezer_migration_status != "complete"
         )
 
-        # 5. Delete source (frees unique constraints)
+        # 5. Delete source (frees unique constraints); its retired ids follow
+        ArtistIdAlias.objects.filter(artist=source).update(artist=target)
         source.delete()
 
         # 6. Carry over external IDs + metadata to target

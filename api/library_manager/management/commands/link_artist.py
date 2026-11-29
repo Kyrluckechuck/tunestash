@@ -13,6 +13,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Count, Q
 
+from library_manager.artist_aliases import DEEZER, find_artist
 from library_manager.models import Album, Artist, Song
 from library_manager.tasks.core import normalize_name
 
@@ -109,9 +110,9 @@ class Command(BaseCommand):
             )
 
         # 3. Check if deezer_id is claimed by another artist
-        conflict = (
-            Artist.objects.filter(deezer_id=deezer_id).exclude(id=artist_id).first()
-        )
+        conflict = find_artist(DEEZER, deezer_id)
+        if conflict is not None and conflict.id == artist_id:
+            conflict = None
         if conflict:
             raise CommandError(
                 f"Deezer ID {deezer_id} is already assigned to "

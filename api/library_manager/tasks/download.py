@@ -18,6 +18,7 @@ from downloader.utils import sanitize_and_strip_url
 
 from src.providers.metadata_base import ArtistCredit
 
+from ..artist_aliases import DEEZER, find_artist
 from ..artist_credits import (
     create_song_with_credits,
     credits_for_song_release,
@@ -1477,10 +1478,12 @@ def download_album_by_deezer_id(self: Any, deezer_album_id: int) -> None:
                     f"Album {deezer_album_id} has no artist data on Deezer"
                 )
 
-            artist, _ = Artist.objects.get_or_create(
-                deezer_id=album_data.artist_deezer_id,
-                defaults={"name": album_data.artist_name or "Unknown Artist"},
-            )
+            artist = find_artist(DEEZER, album_data.artist_deezer_id)
+            if artist is None:
+                artist, _ = Artist.objects.get_or_create(
+                    deezer_id=album_data.artist_deezer_id,
+                    defaults={"name": album_data.artist_name or "Unknown Artist"},
+                )
 
             album = Album.objects.create(
                 name=album_data.name,

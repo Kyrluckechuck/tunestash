@@ -1,6 +1,7 @@
 import logging
 import time
 from typing import Optional
+from urllib.parse import urlsplit
 
 import requests
 import spotipy
@@ -11,8 +12,15 @@ from urllib3.util.retry import Retry
 
 from library_manager.models import Artist, TrackingTier
 
+from . import spotify_gate
 from .downloader import SpotifyPlaylistClient
 from .spotify_auth_helper import get_spotify_oauth_credentials
+from .spotify_gate import (
+    MAX_VALID_RETRY_AFTER_SECONDS,
+    Admission,
+    SpotifyGateDeferred,
+    get_priority,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,22 +56,16 @@ class LimitedRetry(Retry):
     def get_retry_after(self, response):
         """Override to cap the retry-after time."""
         retry_after = super().get_retry_after(response)
-        if retry_after is not None and retry_after > MAX_RATE_LIMIT_WAIT_SECONDS:
+        # Only absurd values are rejected; a valid multi-hour quota delay is
+        # preserved (the gate persists the full server Retry-After).
+        if retry_after is not None and retry_after > MAX_VALID_RETRY_AFTER_SECONDS:
             logger.warning(
                 f"Spotify rate limit requests {retry_after}s wait, "
-                f"exceeds max of {MAX_RATE_LIMIT_WAIT_SECONDS}s - failing fast"
+                f"exceeds validation max of {MAX_VALID_RETRY_AFTER_SECONDS}s"
             )
-            # Record the rate limit in our global state
-            try:
-                from library_manager.models import SpotifyRateLimitState
-
-                SpotifyRateLimitState.set_rate_limited(int(retry_after))
-            except Exception as e:
-                logger.warning(f"Failed to record rate limit state: {e}")
-
             raise SpotifyRateLimitError(
-                f"Spotify rate limit ({retry_after}s) exceeds maximum wait "
-                f"({MAX_RATE_LIMIT_WAIT_SECONDS}s)",
+                f"Spotify rate limit ({retry_after}s) exceeds maximum valid "
+                f"Retry-After ({MAX_VALID_RETRY_AFTER_SECONDS}s)",
                 retry_after_seconds=int(retry_after),
             )
         return retry_after
@@ -81,75 +83,72 @@ class RateLimitedHTTPAdapter(HTTPAdapter):
     """
 
     def send(self, request, *args, **kwargs):
-        """Send a request, respecting global rate limits."""
-        if RATE_LIMITING_ENABLED and "api.spotify.com" in request.url:
-            self._wait_for_rate_limit()
+        """Send a request through the shared gate.
 
-        response = super().send(request, *args, **kwargs)
+        The gate reserves a permit in a short DB transaction before the send;
+        no transaction or advisory lock is held across the network call or
+        any sleep. A gate failure fails closed (no unchecked send).
+        """
+        if not (RATE_LIMITING_ENABLED and "api.spotify.com" in request.url):
+            return super().send(request, *args, **kwargs)
 
-        if RATE_LIMITING_ENABLED and "api.spotify.com" in request.url:
-            self._record_call(response)
+        admission = self._admit()
+        try:
+            response = super().send(request, *args, **kwargs)
+        except BaseException:
+            spotify_gate.finish(admission)
+            raise
 
+        self._record(admission, response)
         return response
 
-    def _wait_for_rate_limit(self) -> None:
-        """Wait if we're approaching rate limits."""
-        try:
-            from library_manager.models import SpotifyRateLimitState
-
-            delay = SpotifyRateLimitState.get_delay_seconds()
-            if delay > 0:
-                # Cap the wait at 60 seconds - if longer, let task reschedule
-                # The detailed reason is already logged by get_delay_seconds()
-                if delay > 60:
-                    raise SpotifyRateLimitError(
-                        f"Internal throttle requires {delay:.1f}s wait",
-                        retry_after_seconds=int(delay),
-                    )
-                logger.debug(f"Rate limit: waiting {delay:.2f}s before API call")
-                time.sleep(delay)
-        except SpotifyRateLimitError:
-            raise
-        except Exception as e:
-            # If rate limit check fails, proceed anyway to avoid blocking
-            logger.warning(f"Rate limit check failed, proceeding anyway: {e}")
-
-    def _record_call(self, response) -> None:
-        """Record that an API call was made."""
-        global _api_call_count
-        try:
-            from library_manager.models import SpotifyRateLimitState
-
-            # Record 429 responses for tracking
-            if response.status_code == 429:
-                retry_after = response.headers.get("Retry-After", "60")
-                try:
-                    retry_seconds = int(retry_after)
-                except ValueError:
-                    retry_seconds = 60
-                SpotifyRateLimitState.set_rate_limited(retry_seconds)
-                logger.warning(
-                    f"[SPOTIFY API] 429 Rate Limited! Retry-After: {retry_seconds}s, "
-                    f"URL: {response.request.url if response.request else 'unknown'}"
+    def _admit(self) -> Admission:
+        """Reserve a permit, waiting once outside the lock if necessary."""
+        priority = get_priority()
+        admission = spotify_gate.reserve(priority)
+        if not admission.admitted:
+            # Sleep outside the gate transaction, then re-check once.
+            time.sleep(admission.wait_seconds)
+            admission = spotify_gate.reserve(priority)
+            if not admission.admitted:
+                raise SpotifyGateDeferred(
+                    "Spotify request still not admitted after waiting; "
+                    "stop this job and retry later",
+                    retry_after_seconds=int(admission.wait_seconds),
                 )
-            else:
-                # Record successful call
-                SpotifyRateLimitState.record_call()
+        return admission
 
-                # Periodic logging of API call stats
-                _api_call_count += 1
-                if _api_call_count % _API_CALL_LOG_INTERVAL == 0:
-                    status = SpotifyRateLimitState.get_status()
-                    logger.info(
-                        f"[SPOTIFY API] {_api_call_count} calls this session | "
-                        f"burst: {status['burst_calls']}/{status['burst_max']} | "
-                        f"sustained: {status['sustained_calls']}/{status['sustained_max']} | "
-                        f"hourly: {status['hourly_calls']}/{status['hourly_max']} | "
-                        f"pressure: {status['backoff_pressure']}"
-                    )
-        except Exception as e:
-            # Don't fail the request if recording fails
-            logger.warning(f"Failed to record API call: {e}")
+    def _record(self, admission: Admission, response) -> None:
+        """Release the permit and record any shared 429 block."""
+        global _api_call_count
+        reason = None
+        retry_after = None
+        if response.status_code == 429:
+            retry_after = response.headers.get("Retry-After")
+            try:
+                body = response.json()
+                reason = (body.get("error") or {}).get("reason")
+            except (ValueError, AttributeError, TypeError):
+                reason = None
+            # Never log full URLs: query strings and catalog IDs are private.
+            host = (
+                urlsplit(response.request.url).netloc if response.request else "unknown"
+            )
+            logger.warning(
+                "[SPOTIFY API] 429 Rate Limited! host: %s, reason: %s, Retry-After: %s",
+                host,
+                reason,
+                retry_after,
+            )
+        else:
+            _api_call_count += 1
+
+        spotify_gate.finish(
+            admission,
+            status_code=response.status_code,
+            retry_after=retry_after,
+            reason=reason,
+        )
 
 
 def create_limited_session() -> requests.Session:
@@ -162,15 +161,11 @@ def create_limited_session() -> requests.Session:
     """
     session = requests.Session()
 
-    # Configure retry with our custom LimitedRetry class
-    retry = LimitedRetry(
-        total=3,
-        backoff_factor=0.5,
-        status_forcelist=[429, 500, 502, 503, 504],
-        allowed_methods=["HEAD", "GET", "PUT", "DELETE", "OPTIONS", "TRACE", "POST"],
-    )
+    # urllib3 retries are disabled: a retry under the same reservation would
+    # send an un-admitted request. Any retry must re-enter send() and reserve
+    # a fresh permit.
+    retry = Retry(total=0, status_forcelist=[], backoff_factor=0)
 
-    # Use our rate-limited adapter that enforces global limits
     adapter = RateLimitedHTTPAdapter(max_retries=retry)
     session.mount("http://", adapter)
     session.mount("https://", adapter)

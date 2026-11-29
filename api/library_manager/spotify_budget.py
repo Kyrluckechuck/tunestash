@@ -13,9 +13,17 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from typing import Any, Callable, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, Optional
+
+from downloader.spotify_gate import Priority, SpotifyGateError, set_priority
 
 from library_manager.models import SpotifyRateLimitState
+
+
+class BulkStopped(RuntimeError):
+    """The shared gate deferred bulk work; stop the command and resume later."""
+
 
 WINDOW_SECONDS = 3600.0
 # A small margin avoids retrying immediately at the window boundary.
@@ -79,6 +87,25 @@ class SpotifyBudget:
         self._calls.clear()
         self._calls.append(self._clock())
 
+    @contextmanager
+    def bulk_spotify(self) -> Iterator[None]:
+        """Mark the enclosed provider request as low-priority bulk work.
+
+        A gate deferral becomes :class:`BulkStopped` so it escapes the
+        per-item ``LookupFailed`` conversion and stops the command cleanly.
+        Nothing here sleeps inside a DB transaction or retries the request.
+        """
+        self.wait_for_room()
+        with set_priority(Priority.BULK):
+            try:
+                yield
+            except SpotifyGateError as exc:
+                # Deferred *and* Unavailable: an unusable gate must stop bulk
+                # work too, not be recorded as a per-item lookup miss.
+                raise BulkStopped(
+                    f"Spotify bulk work stopped by shared gate: {exc}"
+                ) from exc
+
     @staticmethod
     def _global_state() -> Any:
         """Read the shared counter without creating or mutating a row."""
@@ -91,4 +118,5 @@ class SpotifyBudget:
         started = state.hourly_window_start
         if started is None:
             return 0.0
-        return max(0.0, WINDOW_SECONDS - (timezone.now() - started).total_seconds())
+        elapsed = float((timezone.now() - started).total_seconds())
+        return max(0.0, WINDOW_SECONDS - elapsed)

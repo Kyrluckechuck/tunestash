@@ -42,7 +42,7 @@ from library_manager.release_ids import (
     SELECT_FOUND,
     select_release_track,
 )
-from library_manager.spotify_budget import SpotifyBudget
+from library_manager.spotify_budget import BulkStopped, SpotifyBudget
 from src.providers.metadata_base import TrackResult
 
 REPAIRABLE = "repairable"
@@ -265,7 +265,10 @@ class Command(BaseCommand):
         if client is None:
             return None
         try:
-            album = dict(client.album(gid) or {})
+            with self._budget.bulk_spotify():
+                album = dict(client.album(gid) or {})
+        except BulkStopped:
+            raise
         except Exception as exc:  # pylint: disable=broad-exception-caught
             raise LookupFailed(str(exc)) from exc
         return (album.get("external_ids") or {}).get("upc")
@@ -277,7 +280,10 @@ class Command(BaseCommand):
         if client is None:
             return None
         try:
-            track = dict(client.track(gid) or {})
+            with self._budget.bulk_spotify():
+                track = dict(client.track(gid) or {})
+        except BulkStopped:
+            raise
         except Exception as exc:  # pylint: disable=broad-exception-caught
             raise LookupFailed(str(exc)) from exc
         return track.get("disc_number"), track.get("track_number")
@@ -764,6 +770,11 @@ class Command(BaseCommand):
                 if batches % 20 == 0:
                     self._save_cache(options["cache_file"])
                 self.stdout.write(f"batch done; committed_id={committed_id}")
+        except BulkStopped as exc:
+            # Bulk work stops at the first deferral; the unchanged cursor lets
+            # a later run resume the interrupted batch cleanly.
+            self.stdout.write(f"Spotify bulk work stopped by shared gate: {exc}")
+            blocked = True
         finally:
             self._save_cache(options["cache_file"])
             if audit_handle is not None:

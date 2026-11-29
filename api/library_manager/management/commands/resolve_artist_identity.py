@@ -37,6 +37,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, transaction
 
+from library_manager.artist_aliases import PROVIDER_BY_FIELD, find_artist
 from library_manager.artist_review import (
     ACTION_DIFFERENT,
     ACTION_LINK,
@@ -45,7 +46,14 @@ from library_manager.artist_review import (
     IdentityCase,
     record_different_pair,
 )
-from library_manager.models import Album, AppSetting, Artist, ContributingArtist, Song
+from library_manager.models import (
+    Album,
+    AppSetting,
+    Artist,
+    ArtistIdAlias,
+    ContributingArtist,
+    Song,
+)
 
 DECISION_VALUES = (ACTION_LINK, ACTION_MERGE, ACTION_DIFFERENT, "skip")
 REQUIRED_COLUMNS = {
@@ -123,9 +131,9 @@ def _locked_artists(pks: set[int]) -> dict[int, Artist]:
 
 def _find_incoming(case: IdentityCase) -> Optional[Artist]:
     if case.incoming_deezer_id is not None:
-        return Artist.objects.filter(deezer_id=case.incoming_deezer_id).first()
+        return find_artist(PROVIDER_BY_FIELD["deezer_id"], case.incoming_deezer_id)
     if case.incoming_gid:
-        return Artist.objects.filter(gid=case.incoming_gid).first()
+        return find_artist(PROVIDER_BY_FIELD["gid"], case.incoming_gid)
     return None
 
 
@@ -156,7 +164,7 @@ def _prepare_link(
     value = case.incoming_deezer_id if field_name == "deezer_id" else case.incoming_gid
     if value is None:
         return None, Outcome(decision, "refused", "refused: no provider id")
-    holder = Artist.objects.filter(**{field_name: value}).first()
+    holder = find_artist(PROVIDER_BY_FIELD[field_name], value)
     rows = _locked_artists({case.existing_artist_id, *([holder.pk] if holder else [])})
     row = rows.get(case.existing_artist_id)
     if row is None:
@@ -376,6 +384,7 @@ def _apply_plan(plan: DecisionPlan) -> str:
     _carry_metadata(other, keeper)
     other_pk = other.pk
     keeper_pk = keeper.pk
+    ArtistIdAlias.objects.filter(artist=other).update(artist=keeper)
     other.delete()
     return f"merged {other_pk} into {keeper_pk}"
 
