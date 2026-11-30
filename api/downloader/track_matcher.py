@@ -6,11 +6,14 @@ single source of truth for match quality decisions across playlist sync,
 M3U resolution, and individual track downloads.
 """
 
+import logging
 import re
 import unicodedata
 from collections.abc import Iterable
 from difflib import SequenceMatcher
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 _PAREN_TAG_RE = re.compile(r"\s*[\(\[][^\)\]]+[\)\]]")
 _TRADEMARK_RE = re.compile(r"[™®©]")
@@ -53,6 +56,7 @@ _LANGUAGE_MARKERS = {
 # Each family lists descriptors that mean the same version. Longer aliases
 # come first so "extended mix" is not reduced to a bare "extended".
 _VARIANT_FAMILIES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("vip", ("vip mix", "vip version", "vip")),
     ("remix", ("remix",)),
     ("acoustic", ("acoustic version", "acoustic")),
     ("live", ("live version", "live")),
@@ -107,11 +111,23 @@ _STRONG_ARTIST_SPLIT_RE = re.compile(
 )
 _LEADING_THE_RE = re.compile(r"^the\s+")
 _DASH_SUFFIX_RE = re.compile(r"\s[-–—]\s")
+_NUMBERED_PART_RE = re.compile(
+    r"(?:^|[\s,(–—-])(?:pt\.?|part)\s+(\d+)\s*[\])]*$", re.IGNORECASE
+)
+_TITLE_FUNCTION_WORDS = frozenset(
+    "a an the of to in on and me you us my your our with for".split()
+)
+# Reuse the lowest acceptance confidence of the shared matcher's callers as a
+# fuzzy escape hatch, not a new provider threshold. Lexical evidence below can
+# also preserve reordered words and short titles with low character similarity.
+_TITLE_FUZZY_ACCEPTANCE = 0.6
 
 # Version words unambiguous enough to detect even without parentheses, so
 # "Mixed" does not silently equal "Mix Cut" just because the characters are
 # close. Single generic words such as "live" are intentionally excluded.
 _STANDALONE_VARIANT_MARKERS = (
+    "vip mix",
+    "vip version",
     "mix cut",
     "piano version",
     "extended mix",
@@ -476,6 +492,14 @@ def _tag_identity_keys(tag: str) -> set[tuple[str, str]]:
 def _version_signature(title: str, tags: list[str]) -> set[tuple[str, str]]:
     """Collect variant/language distinctions from tags and unambiguous title words."""
     signature: set[tuple[str, str]] = set()
+    core, _ = extract_title_tags(title)
+    for fragment in [core, *tags]:
+        # Featuring tags name artists, not recording parts (e.g. "feat. Part 2").
+        if _FEAT_RE.match(fragment):
+            continue
+        part = _NUMBERED_PART_RE.search(fragment)
+        if part:
+            signature.add(("variant", f"part {int(part.group(1))}"))
     for tag in tags:
         signature.update(
             pair
@@ -581,6 +605,25 @@ def _normalize_isrc(isrc: str) -> str:
     return isrc.strip().upper()
 
 
+def _titles_have_identity_evidence(source: str, result: str, similarity: float) -> bool:
+    """Require lexical support when even the independent fuzzy title is weak."""
+    if similarity >= _TITLE_FUZZY_ACCEPTANCE:
+        return True
+    source_words = set(source.split()) - _TITLE_FUNCTION_WORDS
+    result_words = set(result.split()) - _TITLE_FUNCTION_WORDS
+    if not source_words or not result_words:
+        return False
+    shared = source_words & result_words
+    # A contained short title or a majority of the shorter credit preserves
+    # shortening/reordering. One shared word among otherwise different phrases
+    # is not independent recording evidence.
+    return bool(shared) and (
+        source_words <= result_words
+        or result_words <= source_words
+        or len(shared) * 2 > min(len(source_words), len(result_words))
+    )
+
+
 def score_track_match(
     search_title: str,
     search_artist: str,
@@ -634,6 +677,15 @@ def score_track_match(
     norm_result_artist = _normalize_artist_alias(result_artist)
 
     title_sim = SequenceMatcher(None, norm_source_title, norm_result_title).ratio()
+    if not isrc_equal and not _titles_have_identity_evidence(
+        norm_source_title, norm_result_title, title_sim
+    ):
+        logger.debug(
+            "Track match rejected: insufficient independent title evidence "
+            "(title_similarity=%.3f, no matching candidate ISRC)",
+            title_sim,
+        )
+        return 0.0
     if _artists_are_alias_equivalent(search_artist, result_artist):
         artist_sim = 1.0
     else:

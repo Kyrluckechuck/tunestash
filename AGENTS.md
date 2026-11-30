@@ -46,6 +46,12 @@ Preferred checks:
 - `make test-frontend` - run frontend tests locally
 - `make fix-lint` - auto-fix formatting issues where possible
 
+Serialize backend test runs against a shared development database with a
+host-side `flock /tmp/tunestash-audit-tests.lock` around the entire test command,
+including any `docker compose exec` invocation. Taking the same-named lock
+inside a container does not coordinate with host-side CI checks and can cause
+concurrent database flushes to corrupt test state.
+
 Local linting is often faster when dependencies are installed:
 - From `api/`: `python3 -m flake8 <file>`, `python3 -m black <file>`, `python3 -m isort <file>`
 - From `frontend/`: `yarn lint`, `yarn format`, `yarn test:run`

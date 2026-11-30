@@ -59,7 +59,7 @@ from typing import Any, Iterable, Optional
 from django.contrib.contenttypes.models import ContentType
 from django.core.management.base import BaseCommand, CommandError
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import IntegrityError, OperationalError, transaction
+from django.db import IntegrityError, OperationalError, connection, transaction
 from django.db.models import Exists, OuterRef, Q
 
 from library_manager.artist_aliases import (
@@ -364,6 +364,7 @@ class Command(BaseCommand):
         self._quota_wait = 15.0
 
     def add_arguments(self, parser: Any) -> None:
+        parser.add_argument("--rollback-audit")
         parser.add_argument("--apply", action="store_true")
         parser.add_argument("--audit-file")
         parser.add_argument(
@@ -1113,6 +1114,23 @@ class Command(BaseCommand):
             raise CommandError("--apply requires --audit-file")
         if not apply and audit_file:
             raise CommandError("--audit-file only applies with --apply")
+        if options["rollback_audit"]:
+            if not apply or any(
+                options[key]
+                for key in (
+                    "merge_candidates",
+                    "merge_holder",
+                    "artist",
+                    "after_id",
+                    "report_file",
+                    "retry_failed",
+                )
+            ):
+                raise CommandError(
+                    "--rollback-audit requires --apply and no selection/report options"
+                )
+            self._handle_rollback(options)
+            return
         if options["merge_holder"] and not options["merge_candidates"]:
             raise CommandError("--merge-holder requires --merge-candidates")
         if options["merge_candidates"]:
@@ -1556,7 +1574,12 @@ class Command(BaseCommand):
     @staticmethod
     def _artist_full(artist: Artist) -> dict[str, Any]:
         return {
-            f.attname: getattr(artist, f.attname) for f in Artist._meta.concrete_fields
+            f.attname: (
+                getattr(artist, f.attname).isoformat()
+                if hasattr(getattr(artist, f.attname), "isoformat")
+                else getattr(artist, f.attname)
+            )
+            for f in Artist._meta.concrete_fields
         }
 
     @staticmethod
@@ -1727,6 +1750,7 @@ class Command(BaseCommand):
         return {
             "record": "plan",
             "kind": "merge",
+            "full_precision_preimages": True,
             "artist_id": plan.artist_id,
             "holder_artist_id": plan.holder_artist_id,
             "stale_deezer_id": plan.stale_deezer_id,
@@ -1737,6 +1761,8 @@ class Command(BaseCommand):
             "tracked_preimage": self._artist_full(state["keeper"]),
             "holder_preimage": self._artist_full(state["holder"]),
             "tracked_before": before,
+            "tracked_links_before": self._holder_links(plan.artist_id),
+            "tracked_references_before": self._rollback_references(plan.artist_id),
             "holder_links": state["holder_links"],
             "holder_references": {},
             "evidence": {
@@ -1838,4 +1864,299 @@ class Command(BaseCommand):
             "moved_links": moved,
             "duplicate_groups": state["duplicate_groups"],
             "alias": {"provider": DEEZER, "value": str(plan.stale_deezer_id)},
+            "alias_row": self._alias_full(
+                ArtistIdAlias.objects.get(
+                    provider=DEEZER, value=str(plan.stale_deezer_id)
+                )
+            ),
         }
+
+    @staticmethod
+    def _alias_full(alias: ArtistIdAlias) -> dict[str, Any]:
+        return {
+            f.attname: value.isoformat() if hasattr(value, "isoformat") else value
+            for f in ArtistIdAlias._meta.concrete_fields
+            for value in [getattr(alias, f.attname)]
+        }
+
+    @staticmethod
+    def _rollback_references(artist_id: int) -> dict[str, list[int]]:
+        refs = {}
+        for rel in Artist._meta.related_objects:
+            if rel.related_model in (ContributingArtist, ArtistIdAlias):
+                continue
+            refs[f"{rel.related_model.__name__}.{rel.field.name}"] = sorted(
+                rel.related_model._default_manager.filter(  # pylint: disable=protected-access
+                    **{rel.field.name: artist_id}
+                ).values_list(
+                    "pk", flat=True
+                )
+            )
+        refs["generic"] = sorted(
+            PendingMetadataUpdate.objects.filter(
+                content_type=ContentType.objects.get_for_model(Artist),
+                object_id=artist_id,
+            ).values_list("pk", flat=True)
+        )
+        refs["soft"] = sorted(
+            TaskHistory.objects.filter(
+                entity_type="ARTIST", entity_id=str(artist_id)
+            ).values_list("pk", flat=True)
+        )
+        return refs
+
+    @staticmethod
+    def _json_image(value: Any) -> Any:
+        return json.loads(json.dumps(value, cls=DjangoJSONEncoder))
+
+    def _handle_rollback(  # pylint: disable=too-many-boolean-expressions
+        self, options: dict[str, Any]
+    ) -> None:
+        """Restore one completed narrow merge, never infer a missing preimage."""
+        source = Path(options["rollback_audit"])
+        try:
+            raw = source.read_bytes()
+            records = [json.loads(line) for line in raw.splitlines() if line.strip()]
+            if (
+                not records
+                or records[0].get("record") != "header"
+                or records[0].get("command") != "repair_stale_artist_ids"
+                or records[0].get("mode") != "merge_holders"
+            ):
+                raise ValueError("require a merge journal header")
+            plans = [
+                r
+                for r in records
+                if r.get("record") == "plan" and r.get("kind") == "merge"
+            ]
+            if len(plans) != 1:
+                raise ValueError("require exactly one merge plan")
+            plan = plans[0]
+            completed = [
+                r
+                for r in records
+                if r.get("record") == "complete"
+                and r.get("kind") == "merge"
+                and r.get("artist_id") == plan["artist_id"]
+                and r.get("holder_artist_id") == plan["holder_artist_id"]
+                and r.get("outcome") == MERGED
+            ]
+            if len(completed) != 1:
+                raise ValueError("require one successful completed merge")
+            post = completed[0]["postimage"]
+            fields = {f.attname for f in Artist._meta.concrete_fields}
+            if (
+                set(plan["tracked_preimage"]) != fields
+                or plan.get("full_precision_preimages") is not True
+                or not isinstance(plan["tracked_references_before"], dict)
+                or not isinstance(plan["tracked_links_before"], list)
+                or not isinstance(post["alias_row"], dict)
+                or set(plan["holder_preimage"]) != fields
+                or plan["aliases_before"] != []
+                or plan["holder_references"] != {}
+                or plan["tracked_preimage"]["id"] != plan["artist_id"]
+                or plan["holder_preimage"]["id"] != plan["holder_artist_id"]
+                or plan["artist_id"] == plan["holder_artist_id"]
+                or post["tracked"]
+                != {**plan["tracked_preimage"], "deezer_id": plan["new_deezer_id"]}
+                or post["moved_links"]
+                != [{**x, "artist_id": plan["artist_id"]} for x in plan["holder_links"]]
+                or plan["tracked_preimage"]["deezer_id"] != plan["stale_deezer_id"]
+                or plan["holder_preimage"]["deezer_id"] != plan["new_deezer_id"]
+            ):
+                raise ValueError("inconsistent preimages or postimage")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise CommandError(f"Invalid completed merge journal: {exc}") from exc
+        with self._open_private(options["audit_file"]) as audit:
+            with transaction.atomic():
+                # NOWAIT cannot lock an absent holder pk. A concurrent insert
+                # must fail promptly rather than wait at the unique constraint.
+                with connection.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '1ms'")
+                self._rollback_lock(plan)
+                restored = self._rollback_matches(plan, post, restored=True)
+                if not restored and not self._rollback_matches(
+                    plan, post, restored=False
+                ):
+                    raise CommandError(
+                        "Rollback refused: live state differs from audit"
+                    )
+                self._write_and_sync(
+                    audit,
+                    {
+                        "record": "rollback_plan",
+                        "source": str(source),
+                        "source_sha256": hashlib.sha256(raw).hexdigest(),
+                        "merge_plan": plan,
+                        "merge_complete": completed[0],
+                        "already_restored": restored,
+                    },
+                )
+                directory_fd = os.open(
+                    str(Path(options["audit_file"]).parent),
+                    os.O_RDONLY | os.O_DIRECTORY,
+                )
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+                if not restored:
+                    self._rollback_write(plan)
+                self._rollback_verify(plan, post)
+            outcome = "already_rolled_back" if restored else "rolled_back"
+            self._write_and_sync(
+                audit,
+                {
+                    "record": "rollback_complete",
+                    "outcome": outcome,
+                    "artist_id": plan["artist_id"],
+                    "holder_artist_id": plan["holder_artist_id"],
+                },
+            )
+            self.stdout.write(outcome)
+
+    def _rollback_lock(self, plan: dict[str, Any]) -> None:
+        if not try_lock_aliases_exclusive():
+            raise CommandError("Rollback refused: alias lock unavailable")
+        artists = [plan["artist_id"], plan["holder_artist_id"]]
+        song_ids = (
+            set(plan["tracked_before"]["primary_song_ids"])
+            | {x["song_id"] for x in plan["holder_links"]}
+            | {x["id"] for x in plan["source_record"]["graph_songs"]}
+        )
+        list(
+            Song.objects.select_for_update(nowait=True)
+            .filter(pk__in=sorted(song_ids))
+            .order_by("pk")
+        )
+        list(
+            ContributingArtist.objects.select_for_update(nowait=True)
+            .filter(artist_id__in=artists)
+            .order_by("pk")
+        )
+        list(
+            Artist.objects.select_for_update(nowait=True)
+            .filter(pk__in=artists)
+            .order_by("pk")
+        )
+
+    def _rollback_matches(  # pylint: disable=too-many-return-statements
+        self, plan: dict[str, Any], post: dict[str, Any], restored: bool
+    ) -> bool:
+        keeper, holder = plan["artist_id"], plan["holder_artist_id"]
+        artists = {
+            row.pk: self._json_image(self._artist_full(row))
+            for row in Artist.objects.filter(pk__in=[keeper, holder])
+        }
+        expected = {keeper: plan["tracked_preimage"] if restored else post["tracked"]}
+        if restored:
+            expected[holder] = plan["holder_preimage"]
+        if artists != expected:
+            return False
+        links = list(
+            ContributingArtist.objects.filter(
+                pk__in=[x["id"] for x in plan["holder_links"]]
+            )
+            .order_by("pk")
+            .values("id", "song_id", "artist_id")
+        )
+        if links != (plan["holder_links"] if restored else post["moved_links"]):
+            return False
+        counts = (
+            plan["tracked_before"]
+            if restored
+            else {key: post[key] for key in plan["tracked_before"]}
+        )
+        if self._keeper_counts(keeper) != counts:
+            return False
+        if self._holder_links(holder) != (plan["holder_links"] if restored else []):
+            return False
+        if self._holder_references(holder):
+            return False
+        if self._rollback_references(keeper) != plan["tracked_references_before"]:
+            return False
+        expected_links = sorted(
+            plan["tracked_links_before"] + ([] if restored else post["moved_links"]),
+            key=lambda row: row["id"],
+        )
+        if self._holder_links(keeper) != expected_links:
+            return False
+        for snapshot in plan["source_record"]["graph_songs"]:
+            song = Song.objects.filter(pk=snapshot["id"]).first()
+            if (
+                song is None
+                or self._snapshot(song, snapshot["contributor"]) != snapshot
+            ):
+                return False
+        aliases = list(
+            ArtistIdAlias.objects.filter(
+                Q(artist_id__in=[keeper, holder])
+                | Q(merged_artist_id__in=[keeper, holder])
+            ).values("provider", "value", "artist_id", "merged_artist_id", "audit_ref")
+        )
+        expected_aliases = (
+            []
+            if restored
+            else [{**plan["alias_to_create"], "audit_ref": plan["audit_ref"]}]
+        )
+        if aliases != expected_aliases:
+            return False
+        if not restored:
+            alias = ArtistIdAlias.objects.filter(pk=post["alias_row"]["id"]).first()
+            if alias is None or self._alias_full(alias) != post["alias_row"]:
+                return False
+        if ArtistIdAlias.objects.filter(
+            provider=DEEZER,
+            value__in=[str(plan["stale_deezer_id"]), str(plan["new_deezer_id"])],
+        ).count() != len(expected_aliases):
+            return False
+        owners = dict(
+            Artist.objects.filter(
+                deezer_id__in=[plan["stale_deezer_id"], plan["new_deezer_id"]]
+            ).values_list("pk", "deezer_id")
+        )
+        expected_owners = (
+            {keeper: plan["stale_deezer_id"], holder: plan["new_deezer_id"]}
+            if restored
+            else {keeper: plan["new_deezer_id"]}
+        )
+        return (
+            owners == expected_owners
+            and self._duplicate_groups(keeper) == post["duplicate_groups"]
+        )
+
+    @staticmethod
+    def _rollback_write(plan: dict[str, Any]) -> None:
+        keeper, holder = plan["artist_id"], plan["holder_artist_id"]
+        deleted, _ = ArtistIdAlias.objects.filter(
+            **plan["alias_to_create"], audit_ref=plan["audit_ref"]
+        ).delete()
+        if deleted != 1:
+            raise CommandError("Rollback alias changed")
+        # Remove the retired-id guard before assigning the stale id, under the
+        # exclusive alias lock. Only this provider field may change.
+        if (
+            Artist.objects.filter(pk=keeper, deezer_id=plan["new_deezer_id"]).update(
+                deezer_id=plan["stale_deezer_id"]
+            )
+            != 1
+        ):
+            raise CommandError("Rollback keeper changed")
+        fields = {
+            f.attname: f.to_python(plan["holder_preimage"][f.attname])
+            for f in Artist._meta.concrete_fields
+        }
+        Artist.objects.create(**fields)
+        # auto_now_add overrides constructor values even with an explicit pk.
+        Artist.objects.filter(pk=holder).update(
+            **{key: value for key, value in fields.items() if key != "id"}
+        )
+        ids = [x["id"] for x in plan["holder_links"]]
+        if ContributingArtist.objects.filter(pk__in=ids, artist_id=keeper).update(
+            artist_id=holder
+        ) != len(ids):
+            raise CommandError("Rollback links changed")
+
+    def _rollback_verify(self, plan: dict[str, Any], post: dict[str, Any]) -> None:
+        if not self._rollback_matches(plan, post, restored=True):
+            raise CommandError("Rollback postconditions failed")
