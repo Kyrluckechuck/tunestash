@@ -454,9 +454,15 @@ class YouTubeMusicProvider(DownloadProvider):
         from downloader.track_matcher import score_track_match
         from ytmusicapi import YTMusic
 
+        counts = dict(
+            catalog=0, usable_ids=0, excluded=0, duration_filtered=0, scored=0
+        )
+        reason = "provider_error"
         try:
             entries = YTMusic().search(f"{artist} {title}", filter="songs", limit=10)
+            counts["catalog"] = len(entries)
             if not entries:
+                reason = "empty_catalog"
                 return None
 
             search_duration_s = duration_ms / 1000.0 if duration_ms else None
@@ -467,7 +473,9 @@ class YouTubeMusicProvider(DownloadProvider):
                 video_id = entry.get("videoId")
                 if not video_id:
                     continue
+                counts["usable_ids"] += 1
                 if is_rejected("youtube", str(video_id), excluded_track_ids):
+                    counts["excluded"] += 1
                     continue
 
                 result_title = entry.get("title", "")
@@ -480,18 +488,10 @@ class YouTubeMusicProvider(DownloadProvider):
                 result_duration_s = result_duration_ms / 1000.0
 
                 if not is_duration_compatible(duration_ms, result_duration_ms):
-                    duration_diff = (
-                        abs(duration_ms - result_duration_ms)
-                        if duration_ms and result_duration_ms
-                        else 0
-                    )
-                    logger.debug(
-                        f"[youtube] Duration mismatch for '{title}': "
-                        f"expected {duration_ms}ms, got {result_duration_ms}ms "
-                        f"(diff: {duration_diff}ms)"
-                    )
+                    counts["duration_filtered"] += 1
                     continue
 
+                counts["scored"] += 1
                 confidence = score_track_match(
                     search_title=title,
                     search_artist=artist,
@@ -521,20 +521,35 @@ class YouTubeMusicProvider(DownloadProvider):
                     )
 
             if best_match and best_confidence >= MIN_MATCH_CONFIDENCE:
+                reason = "matched"
                 return best_match
 
-            if best_confidence > 0:
-                logger.debug(
-                    f"[youtube] Best confidence ({best_confidence:.2f}) below "
-                    f"threshold for '{artist} - {title}'"
-                )
+            if not counts["usable_ids"]:
+                reason = "no_usable_ids"
+            elif counts["excluded"] == counts["usable_ids"]:
+                reason = "all_excluded"
+            elif not counts["scored"]:
+                reason = "duration_filtered"
+            else:
+                reason = "below_threshold"
             return None
 
-        except Exception as e:
-            logger.error(
-                f"[youtube] YouTube Music search failed for '{artist} - {title}': {e}"
-            )
+        except Exception:
+            # Provider errors can contain private queries, URLs and credentials.
             return None
+        finally:
+            source_duration_known = bool(duration_ms)
+            logger.info(
+                "[youtube] search_summary reason=%s counts=%s source_duration_known=%s",
+                reason,
+                counts,
+                source_duration_known,
+                extra={
+                    "search_reason": reason,
+                    "search_counts": counts,
+                    "source_duration_known": source_duration_known,
+                },
+            )
 
     async def download_track(
         self,
