@@ -77,7 +77,7 @@ def _song(artist, name, n, isrc=None, **kw):
 
 def _isrc_provider(by_isrc, search=()):
     provider = MagicMock()
-    provider.get_track_by_isrc.side_effect = lambda isrc: by_isrc.get(isrc)
+    provider.get_track_by_isrc.side_effect = lambda isrc, **_: by_isrc.get(isrc)
     provider.search_artists.return_value = list(search)
     return provider
 

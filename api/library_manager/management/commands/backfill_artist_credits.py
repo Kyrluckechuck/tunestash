@@ -141,14 +141,13 @@ class Command(BaseCommand):
 
     def _fetch_track(self, deezer_id: int) -> Optional[TrackResult]:
         """One uncached Deezer lookup (patched in tests)."""
-        import deezer  # pylint: disable=import-outside-toplevel
-
         from src.providers.deezer import (  # pylint: disable=import-outside-toplevel
             _to_track_result,
+            gated_deezer_client,
         )
 
         if self._client is None:
-            self._client = deezer.Client()
+            self._client = gated_deezer_client()
         try:
             return _to_track_result(self._client.get_track(deezer_id))
         except Exception:  # pylint: disable=broad-exception-caught

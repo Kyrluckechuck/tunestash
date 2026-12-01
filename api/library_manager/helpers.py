@@ -184,7 +184,10 @@ def enqueue_deduped(
 
 
 def enqueue_fetch_all_albums_for_artist(
-    artist_id: int, priority: Optional[int] = None, task: Any = None
+    artist_id: int,
+    priority: Optional[int] = None,
+    task: Any = None,
+    countdown: Optional[int] = None,
 ) -> bool:
     """Queue an album fetch for an artist; one active fetch per artist."""
     if task is None:
@@ -196,6 +199,7 @@ def enqueue_fetch_all_albums_for_artist(
         ),
         args=[artist_id],
         priority=priority,
+        countdown=countdown,
         task_type="FETCH",
         entity_type="ARTIST",
         entity_id=str(artist_id),

@@ -16,6 +16,7 @@ from typing import Any, Iterable, Optional
 from django.db import IntegrityError, transaction
 
 from library_manager.models import Album, Song
+from src.providers.deezer_pacer import DeezerRateLimited
 from src.providers.metadata_base import TrackResult
 
 logger = logging.getLogger(__name__)
@@ -169,6 +170,9 @@ def verified_unlinked_album(
     fetch = deezer_upc_fetcher or fetch_deezer_album_upc
     try:
         deezer_upc = fetch(int(deezer_album_id))
+    except DeezerRateLimited:
+        # Not evidence either way: the caller must retry, not record a skip.
+        raise
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.debug("Deezer UPC lookup for album %s failed: %s", deezer_album_id, exc)
         return None

@@ -1,12 +1,15 @@
 """Artist tasks for the Tunestash."""
 
+import random
 from typing import Any
 
 from django.db.models.functions import Now
 
 from celery_app import app as celery_app
 
-from ..models import Artist
+from src.providers.deezer_pacer import DeezerRateLimited
+
+from ..models import Artist, TaskHistory
 from .core import (
     TaskCancelledException,
     complete_task,
@@ -15,6 +18,8 @@ from .core import (
     update_task_progress,
 )
 from .deezer import _fetch_albums_via_deezer
+
+_RATE_LIMIT_RETRIES = 5
 
 
 @celery_app.task(bind=True, name="library_manager.tasks.fetch_all_albums_for_artist")
@@ -66,6 +71,23 @@ def fetch_all_albums_for_artist(self: Any, artist_id: int) -> None:
     except TaskCancelledException:
         # The row is already CANCELLED; leave completed items as they are.
         pass
+    except DeezerRateLimited as e:
+        # Quota/pacing is transient: keep the dedup claim open and retry later
+        # instead of failing the artist. Jitter spreads retried artists out.
+        if self.request.retries >= _RATE_LIMIT_RETRIES:
+            if task_history:
+                complete_task(task_history, success=False, error_message=str(e))
+            raise
+        countdown = max(e.retry_after_seconds, 30) + random.randint(0, 60)
+        if task_history:
+            task_history.add_log_message(
+                f"Deezer rate limited; retrying in {countdown}s"
+            )
+            # Back to a PENDING claim: dedup still sees it, the retry adopts it.
+            TaskHistory.objects.filter(pk=task_history.pk, status="RUNNING").update(
+                status="PENDING"
+            )
+        raise self.retry(exc=e, countdown=countdown, max_retries=_RATE_LIMIT_RETRIES)
     except Exception as e:
         if task_history:
             complete_task(task_history, success=False, error_message=str(e))

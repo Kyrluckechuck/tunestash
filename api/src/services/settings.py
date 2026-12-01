@@ -100,17 +100,11 @@ class SettingsService:
         if _genre_cache and (time.monotonic() - _genre_cache_time) < _GENRE_CACHE_TTL:
             return _genre_cache
 
-        import requests
+        from src.providers.deezer import get_deezer_json
 
         try:
-            # Offload the blocking HTTP call so the event loop keeps running.
-            resp = await sync_to_async(requests.get)(
-                "https://api.deezer.com/editorial",
-                timeout=10,
-                headers={"User-Agent": "TuneStash/1.0"},
-            )
-            resp.raise_for_status()
-            data = resp.json()
+            # Offload the blocking, paced HTTP call so the event loop keeps running.
+            data = await sync_to_async(get_deezer_json)("editorial", timeout=10)
             genres = [
                 DeezerGenreType(id=g["id"], name=g["name"])
                 for g in data.get("data", [])

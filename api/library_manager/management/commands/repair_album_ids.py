@@ -188,10 +188,12 @@ class Command(BaseCommand):
         self._calls[kind] += 1
 
     def _deezer(self) -> Any:
-        import deezer  # pylint: disable=import-outside-toplevel
+        from src.providers.deezer import (  # pylint: disable=import-outside-toplevel
+            gated_deezer_client,
+        )
 
         if self._client is None:
-            self._client = deezer.Client()
+            self._client = gated_deezer_client()
         return self._client
 
     def _spotify_client(self) -> Any:

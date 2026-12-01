@@ -10,6 +10,8 @@ from django.utils import timezone
 
 from celery_app import app as celery_app
 
+from src.providers.deezer_pacer import DeezerRateLimited
+
 from .. import helpers
 from ..helpers import generate_task_id, is_task_pending_or_running
 from ..models import (
@@ -40,6 +42,9 @@ _MAX_METADATA_BACKFILL_PER_RUN = 20
 _DEEZER_ARTIST_CHECK_BATCH_SIZE = 50
 _DEEZER_ALBUMS_TO_CHECK = 20
 _MAX_PENDING_ARTIST_SYNCS = 100
+# Spread the full fetches a sync run queues so they do not all start at :00
+# alongside the run's own listing calls.
+_ARTIST_FETCH_STAGGER_SECONDS = 5
 
 
 def backfill_album_metadata(limit: int = _MAX_METADATA_BACKFILL_PER_RUN) -> int:
@@ -524,6 +529,17 @@ def _independent_isrc_link(artist: Artist, other: Artist) -> bool:
     return _linked_by_isrc(other, isrcs, excluded)
 
 
+def _lookup_isrc(provider: DeezerMetadataProvider, isrc: str) -> Any:
+    """ISRC lookup for linking: any failure is "no evidence" except a rate
+    limit, which raises so the sync stops instead of marking the artist."""
+    try:
+        return provider.get_track_by_isrc(isrc, raise_errors=True)
+    except DeezerRateLimited:
+        raise
+    except Exception:  # pylint: disable=broad-exception-caught
+        return None
+
+
 def _deezer_artist_confirmed_by_isrc(
     artist: Artist, deezer_id: int, provider: DeezerMetadataProvider
 ) -> bool:
@@ -536,7 +552,7 @@ def _deezer_artist_confirmed_by_isrc(
     normalized = normalize_name(artist.name)
     compact = normalized.replace(" ", "")
     for isrc in sorted(isrcs)[:4]:
-        found = provider.get_track_by_isrc(isrc)
+        found = _lookup_isrc(provider, isrc)
         if not found or found.artist_deezer_id != deezer_id:
             continue
         norm = normalize_name(found.artist_name or "")
@@ -590,7 +606,7 @@ def _resolve_artist_via_isrc(
 
     # First pass: check 2 ISRCs
     for isrc in isrcs[:2]:
-        result = provider.get_track_by_isrc(isrc)
+        result = _lookup_isrc(provider, isrc)
         if result and result.artist_deezer_id:
             if _name_matches(result.artist_name or ""):
                 votes.append(result.artist_deezer_id)
@@ -604,7 +620,7 @@ def _resolve_artist_via_isrc(
 
     # Disagreement or only 1 result — check remaining ISRCs
     for isrc in isrcs[2:]:
-        result = provider.get_track_by_isrc(isrc)
+        result = _lookup_isrc(provider, isrc)
         if result and result.artist_deezer_id:
             if _name_matches(result.artist_name or ""):
                 votes.append(result.artist_deezer_id)
@@ -854,6 +870,9 @@ def sync_tracked_artists_metadata(
                         artist.last_synced_at = timezone.now()
                         artist.save(update_fields=["last_synced_at"])
                         continue
+                except DeezerRateLimited as e:
+                    logger.warning(f"Deezer rate limited; stopping metadata sync: {e}")
+                    break
                 except Exception as e:
                     logger.warning(
                         f"Failed to search Deezer for artist '{artist.name}': {e}"
@@ -869,6 +888,11 @@ def sync_tracked_artists_metadata(
                 recent_albums = provider.get_artist_albums(
                     artist.deezer_id, limit=_DEEZER_ALBUMS_TO_CHECK
                 )
+            except DeezerRateLimited as e:
+                # Leave this and the remaining artists unsynced so the next
+                # run picks them up first; more calls now only extend the block.
+                logger.warning(f"Deezer rate limited; stopping metadata sync: {e}")
+                break
             except Exception as e:
                 logger.debug(f"Failed to fetch Deezer albums for {artist.name}: {e}")
                 continue
@@ -913,7 +937,9 @@ def sync_tracked_artists_metadata(
                     from .core import TaskPriority
 
                     if helpers.enqueue_fetch_all_albums_for_artist(
-                        artist.id, priority=TaskPriority.ARTIST_SYNC
+                        artist.id,
+                        priority=TaskPriority.ARTIST_SYNC,
+                        countdown=queued_count * _ARTIST_FETCH_STAGGER_SECONDS,
                     ):
                         queued_count += 1
                     else:
@@ -953,9 +979,8 @@ def scan_new_releases_for_tracked_artists(self: Any) -> None:
     """
     import time
 
-    import requests
-
     from src.app_settings.registry import get_setting_with_default
+    from src.providers.deezer import get_deezer_json
 
     from ..models import Album, Artist
 
@@ -975,14 +1000,9 @@ def scan_new_releases_for_tracked_artists(self: Any) -> None:
 
     for genre_id in genre_ids:
         try:
-            resp = requests.get(
-                f"https://api.deezer.com/editorial/{genre_id}/releases",
-                params={"limit": 200},
-                timeout=15,
-                headers={"User-Agent": "TuneStash/1.0"},
+            data = get_deezer_json(
+                f"editorial/{genre_id}/releases", params={"limit": 200}
             )
-            resp.raise_for_status()
-            data = resp.json()
 
             for album_data in data.get("data", []):
                 artist_deezer_id = album_data.get("artist", {}).get("id")
@@ -995,6 +1015,10 @@ def scan_new_releases_for_tracked_artists(self: Any) -> None:
                     seen_album_ids.add(album_deezer_id)
 
             time.sleep(0.5)
+        except DeezerRateLimited as exc:
+            # Later genres would only extend the block; use what was fetched.
+            logger.warning("[NEW RELEASES] Deezer rate limited; stopping: %s", exc)
+            break
         except Exception as exc:
             logger.warning("[NEW RELEASES] Failed to fetch genre %s: %s", genre_id, exc)
 

@@ -204,7 +204,12 @@ def _error_code(exc: BaseException) -> Optional[int]:
 
 
 def _is_quota(exc: BaseException) -> bool:
-    return _error_code(exc) == QUOTA_CODE
+    from src.providers.deezer_pacer import (  # pylint: disable=import-outside-toplevel
+        DeezerRateLimited,
+    )
+
+    # The shared pacer deferring or blocking is the same condition as code 4.
+    return isinstance(exc, DeezerRateLimited) or _error_code(exc) == QUOTA_CODE
 
 
 def _is_forbidden(exc: BaseException) -> bool:
@@ -442,10 +447,12 @@ class Command(BaseCommand):
     # -- provider access (patched in tests) ------------------------------
 
     def _deezer(self) -> Any:
-        import deezer  # pylint: disable=import-outside-toplevel
+        from src.providers.deezer import (  # pylint: disable=import-outside-toplevel
+            gated_deezer_client,
+        )
 
         if self._client is None:
-            self._client = deezer.Client()
+            self._client = gated_deezer_client()
         return self._client
 
     def _wrap(self, call: Any, *args: Any) -> Any:
