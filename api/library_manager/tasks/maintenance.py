@@ -7,6 +7,7 @@ from django.db.models import Q
 
 from celery_app import app as celery_app
 from downloader.providers.base import TrackMetadata, is_duration_compatible
+from downloader.spotify_gate import Priority, set_priority
 
 from ..models import Album, Artist
 from ..models import DownloadProvider as DownloadProviderEnum
@@ -112,12 +113,18 @@ class DownloadDeferred(Exception):
     caller can release any "attempted recently" stamp instead of burning it.
     """
 
-    def __init__(self, source: str, unprocessed_song_ids: list[int]) -> None:
+    def __init__(
+        self,
+        source: str,
+        unprocessed_song_ids: list[int],
+        retry_after_seconds: int = 0,
+    ) -> None:
         super().__init__(
             f"{source} rate limit: deferring {len(unprocessed_song_ids)} song(s)"
         )
         self.source = source
         self.unprocessed_song_ids = unprocessed_song_ids
+        self.retry_after_seconds = retry_after_seconds
 
 
 def _is_rate_limit_error(exc: BaseException) -> bool:
@@ -143,19 +150,21 @@ def _rate_limit_source(exc: BaseException) -> str:
 _SPOTIFY_TRACKS_PER_CALL = 50
 
 
-def _fetch_spotify_durations(songs: list[Song]) -> dict[str, int]:
+def _fetch_spotify_durations(
+    songs: list[Song], priority: "Priority" = Priority.BULK
+) -> dict[str, int]:
     """Look up each song's duration on Spotify by gid, in batched requests.
 
     The Song row stores no duration, and the Deezer track found by ISRC can be
     a different edit of the same recording; the gid identifies the song's own
     release. Rate limits propagate so the batch defers; any other failure is
-    logged and leaves those songs to the Deezer duration.
+    logged and leaves those songs to the Deezer duration. Background work runs
+    as BULK; a user-initiated download passes the interactive priority.
     """
     gids = list(dict.fromkeys(song.gid for song in songs if song.gid))
     if not gids:
         return {}
 
-    from downloader.spotify_gate import Priority, set_priority
     from downloader.spotipy_tasks import PublicSpotifyClient
 
     client = PublicSpotifyClient()
@@ -166,8 +175,7 @@ def _fetch_spotify_durations(songs: list[Song]) -> dict[str, int]:
         return {}
 
     durations: dict[str, int] = {}
-    # Background work never competes with user-triggered Spotify calls.
-    with set_priority(Priority.BULK):
+    with set_priority(priority):
         for start in range(0, len(gids), _SPOTIFY_TRACKS_PER_CALL):
             chunk = gids[start : start + _SPOTIFY_TRACKS_PER_CALL]
             try:
@@ -281,8 +289,24 @@ def _build_track_metadata(
     )
 
 
+def _single_song_metadata(
+    song: Song, spotify_priority: Priority = Priority.BULK
+) -> TrackMetadata:
+    """Metadata for a one-song download, with the gid's own Spotify duration.
+
+    Rate limits propagate (as the raw provider exception) for the caller to
+    defer on.
+    """
+    durations = _fetch_spotify_durations([song], priority=spotify_priority)
+    return _build_track_metadata(
+        song, spotify_duration_ms=durations.get(song.gid or "")
+    )
+
+
 def _download_deezer_songs_via_fallback(
-    songs: list[Song], task_history: Optional[TaskHistory] = None
+    songs: list[Song],
+    task_history: Optional[TaskHistory] = None,
+    spotify_priority: Priority = Priority.BULK,
 ) -> tuple[int, int]:
     """Download songs via YouTube/Tidal/Qobuz fallback providers.
 
@@ -294,11 +318,13 @@ def _download_deezer_songs_via_fallback(
     from downloader.providers.fallback import FallbackDownloader
 
     try:
-        spotify_durations = _fetch_spotify_durations(songs)
+        spotify_durations = _fetch_spotify_durations(songs, priority=spotify_priority)
     except Exception as exc:  # pylint: disable=broad-except
         if _is_rate_limit_error(exc):
             raise DownloadDeferred(
-                _rate_limit_source(exc), [song.id for song in songs]
+                _rate_limit_source(exc),
+                [song.id for song in songs],
+                getattr(exc, "retry_after_seconds", 0) or 0,
             ) from exc
         raise
 
@@ -330,7 +356,9 @@ def _download_deezer_songs_via_fallback(
             except Exception as exc:  # pylint: disable=broad-except
                 if _is_rate_limit_error(exc):
                     raise DownloadDeferred(
-                        _rate_limit_source(exc), [s.id for s in songs[index:]]
+                        _rate_limit_source(exc),
+                        [s.id for s in songs[index:]],
+                        getattr(exc, "retry_after_seconds", 0) or 0,
                     ) from exc
                 raise
 

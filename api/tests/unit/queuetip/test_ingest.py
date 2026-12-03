@@ -39,6 +39,7 @@ def test_ingest_matches_existing_song_by_gid(_no_real_downloads):
     assert result.id == existing.id
     _no_real_downloads["spotify"].apply_async.assert_called_once_with(
         args=["spot123"],
+        kwargs={"interactive": True},
         queue=_QUEUETIP_DOWNLOAD_QUEUE,
         priority=_QUEUETIP_DOWNLOAD_PRIORITY,
     )
@@ -63,6 +64,7 @@ def test_ingest_creates_spotify_song(_no_real_downloads):
     assert result.primary_artist.name == "New Artist"
     _no_real_downloads["spotify"].apply_async.assert_called_once_with(
         args=["newgid1"],
+        kwargs={"interactive": True},
         queue=_QUEUETIP_DOWNLOAD_QUEUE,
         priority=_QUEUETIP_DOWNLOAD_PRIORITY,
     )
@@ -80,6 +82,7 @@ def test_ingest_creates_apple_song_via_isrc_to_deezer(_no_real_downloads):
     assert result.deezer_id == 7777
     _no_real_downloads["deezer"].apply_async.assert_called_once_with(
         args=[result.id],
+        kwargs={"interactive": True},
         queue=_QUEUETIP_DOWNLOAD_QUEUE,
         priority=_QUEUETIP_DOWNLOAD_PRIORITY,
     )

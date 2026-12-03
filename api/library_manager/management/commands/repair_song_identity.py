@@ -25,6 +25,9 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 from django.db.models import OneToOneField
 
+from downloader.providers.base import is_duration_compatible
+from downloader.providers.validation import AudioValidator
+
 from library_manager.models import (
     Album,
     Artist,
@@ -335,6 +338,18 @@ class RepairPlan:
         return any(self.changes.values())
 
 
+_MATCH_FIELDS = (
+    "matched_provider",
+    "matched_provider_track_id",
+    "matched_title",
+    "matched_artist",
+    "matched_duration_ms",
+    "matched_isrc",
+    "match_confidence",
+    "matched_at",
+)
+
+
 @dataclass
 class MergePlan:
     keep: Song
@@ -346,10 +361,18 @@ class MergePlan:
     leftover_album: dict[str, Any] | None = None
     relations: list[dict[str, Any]] = dc_field(default_factory=list)
     files_to_remove: list[str] = dc_field(default_factory=list)
+    survivor_file: dict[str, Any] = dc_field(
+        default_factory=lambda: {"source": None, "file_path_ref_id": None}
+    )
 
     @property
     def has_changes(self) -> bool:
         return bool(self.song_updates or self.album_updates or self.relations)
+
+    @property
+    def needs_download(self) -> bool:
+        """True when neither song had a valid file for the survivor to keep."""
+        return self.survivor_file["source"] is None
 
 
 def _song_relations() -> list[tuple[Any, Any]]:
@@ -821,7 +844,11 @@ class Command(BaseCommand):
             )
             self._apply_merge(plan)
 
-        if helpers.enqueue_download_deezer_track(
+        if not plan.needs_download:
+            self.stdout.write(
+                f"song {keep_id} keeps a verified file; no re-download queued"
+            )
+        elif helpers.enqueue_download_deezer_track(
             keep_id, priority=TaskPriority.TRACK_DOWNLOAD
         ):
             self.stdout.write(f"Queued fresh download for song {keep_id}")
@@ -929,28 +956,56 @@ class Command(BaseCommand):
                 if getattr(song, field) is not None:
                     if song.id == keep_id:
                         song_updates[field] = None
-        if keep.downloaded:
-            song_updates["downloaded"] = False
-        if keep.bitrate:
-            song_updates["bitrate"] = 0
+        root = Path(getattr(settings, "OUTPUT_PATH", "/mnt/music_spotify")).resolve()
+        survivor_file = self._choose_survivor_file(keep, drop, truth, root)
+        source = survivor_file["source"]
+        if source == "keep":
+            # The survivor's own file is valid, so its state and the evidence
+            # of what produced it stay as they are.
+            for field in _MATCH_FIELDS:
+                song_updates.pop(field, None)
+        elif source == "drop":
+            for field in _MATCH_FIELDS:
+                song_updates[field] = getattr(drop, field)
+            song_updates.update(
+                file_path_ref_id=drop.file_path_ref_id,
+                downloaded=True,
+                bitrate=drop.bitrate,
+                download_provider=drop.download_provider,
+            )
+        else:
+            if keep.downloaded:
+                song_updates["downloaded"] = False
+            if keep.bitrate:
+                song_updates["bitrate"] = 0
 
         files: list[str] = []
-        root = Path(getattr(settings, "OUTPUT_PATH", "/mnt/music_spotify")).resolve()
+        survivor_real = (
+            Path(survivor_file["path"]).resolve() if survivor_file["path"] else None
+        )
         for song in (keep, drop):
-            if not song.file_path_ref:
+            ref = song.file_path_ref
+            if not ref or ref.id == survivor_file["file_path_ref_id"]:
                 continue
-            path = Path(song.file_path_ref.path)
-            if not path.resolve().is_relative_to(root):
+            path = Path(ref.path)
+            real = path.resolve()
+            if not real.is_relative_to(root):
+                continue
+            # A different path can be a symlink to (or the target of) the
+            # survivor's file; the real file must never be removed.
+            if real == survivor_real:
                 continue
             others = (
-                Song.objects.filter(file_path_ref=song.file_path_ref)
+                Song.objects.filter(file_path_ref=ref)
                 .exclude(id__in=[keep_id, drop_id])
                 .exists()
             )
-            if not others:
+            if others:
+                continue
+            if str(path) not in files:
                 files.append(str(path))
-                if song.id == keep_id:
-                    song_updates["file_path_ref"] = None
+            if song.id == keep_id and source is None:
+                song_updates["file_path_ref"] = None
 
         return MergePlan(
             keep=keep,
@@ -975,7 +1030,51 @@ class Command(BaseCommand):
             ),
             relations=relations,
             files_to_remove=files,
+            survivor_file=survivor_file,
         )
+
+    @staticmethod
+    def _verified_file(song: Song, truth: TrackTruth, root: Path) -> int | None:
+        """Measured duration (ms) when ``song``'s file is a valid copy, else None.
+
+        Valid means it lies under the library root, parses as audio and agrees
+        with the song's own Spotify duration within the provider gate.
+        """
+        ref = song.file_path_ref
+        if ref is None or not truth.duration_ms:
+            # Without a known duration nothing distinguishes the right
+            # recording from a wrong one, so no file can be verified.
+            return None
+        path = Path(ref.path)
+        if not path.resolve().is_relative_to(root) or not path.is_file():
+            return None
+        result = AudioValidator().validate(path)
+        if not result.is_valid or result.audio_info is None:
+            return None
+        measured = result.audio_info.duration_ms
+        if not is_duration_compatible(truth.duration_ms or None, measured):
+            return None
+        return measured
+
+    def _choose_survivor_file(
+        self, keep: Song, drop: Song, truth: TrackTruth, root: Path
+    ) -> dict[str, Any]:
+        """Pick the file the surviving song keeps: its own, else the duplicate's."""
+        for source, song in (("keep", keep), ("drop", drop)):
+            measured = self._verified_file(song, truth, root)
+            if measured is not None:
+                return {
+                    "source": source,
+                    "file_path_ref_id": song.file_path_ref_id,
+                    "path": song.file_path,
+                    "verified_duration_ms": measured,
+                }
+        return {
+            "source": None,
+            "file_path_ref_id": None,
+            "path": None,
+            "verified_duration_ms": None,
+        }
 
     def _print_merge_plan(self, plan: MergePlan) -> None:
         self.stdout.write(
@@ -1001,6 +1100,13 @@ class Command(BaseCommand):
                 f"  {item['action']}: {item['model']}.{item['field']} "
                 f"row {item['row_id']} -> keep {plan.keep.id}"
             )
+        survivor = plan.survivor_file
+        if survivor["source"]:
+            self.stdout.write(
+                f"  survivor file ({survivor['source']}): {survivor['path']}"
+            )
+        else:
+            self.stdout.write("  survivor file: none valid; re-download will be queued")
         for path in plan.files_to_remove:
             self.stdout.write(f"  remove file: {path}")
         self.stdout.write(f"  delete song {plan.drop.id}")
@@ -1015,6 +1121,7 @@ class Command(BaseCommand):
                 "leftover_album": plan.leftover_album,
                 "relations": plan.relations,
                 "files_to_remove": plan.files_to_remove,
+                "survivor_file": plan.survivor_file,
             },
             "changes": {
                 "song": plan.song_updates,
@@ -1034,7 +1141,9 @@ class Command(BaseCommand):
                     "bitrate": plan.keep.bitrate,
                     "file_path_ref_id": plan.keep.file_path_ref_id,
                     "file_path": plan.keep.file_path,
+                    "download_provider": plan.keep.download_provider,
                     "matched_title": plan.keep.matched_title,
+                    "matched": {f: getattr(plan.keep, f) for f in _MATCH_FIELDS},
                 },
                 "drop": {
                     "id": plan.drop.id,
@@ -1051,6 +1160,8 @@ class Command(BaseCommand):
                     "bitrate": plan.drop.bitrate,
                     "file_path_ref_id": plan.drop.file_path_ref_id,
                     "file_path": plan.drop.file_path,
+                    "download_provider": plan.drop.download_provider,
+                    "matched": {f: getattr(plan.drop, f) for f in _MATCH_FIELDS},
                     "contributing_artist_ids": list(
                         ContributingArtist.objects.filter(song=plan.drop).values_list(
                             "artist_id", flat=True

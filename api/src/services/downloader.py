@@ -142,7 +142,7 @@ class DownloaderService:
                 if song is None:
                     return 0
                 enqueue_download_deezer_track(
-                    song.pk, priority=TaskPriority.TRACK_DOWNLOAD
+                    song.pk, priority=TaskPriority.TRACK_DOWNLOAD, interactive=True
                 )
                 return int(song.pk)
 
@@ -265,7 +265,9 @@ class DownloaderService:
             # Extract track ID from URL
             track_id = self._extract_id_from_url(track_url)
 
-            await sync_to_async(download_track_by_spotify_gid.delay)(track_id)
+            await sync_to_async(download_track_by_spotify_gid.delay)(
+                track_id, interactive=True
+            )
 
             if track_name:
                 message = f"Started downloading track: {track_name}"

@@ -104,7 +104,7 @@ class TestDownloaderService:
                 result = await downloader_service._handle_track_download(track_url)
 
                 # Verify task was queued with the correct track ID
-                mock_delay.assert_called_once_with(expected_track_id)
+                mock_delay.assert_called_once_with(expected_track_id, interactive=True)
 
                 # Verify success result
                 assert result.success is True

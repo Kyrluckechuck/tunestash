@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional
 
 from django.db import transaction
 from django.db.models.functions import Now
@@ -13,6 +13,7 @@ from celery.exceptions import Retry as CeleryRetry
 from celery_app import app as celery_app
 from downloader.providers.base import TrackMatch, rejected_key
 from downloader.providers.fallback import DownloadChainResult, sanitize_provider_detail
+from downloader.spotify_gate import Priority
 from downloader.spotipy_tasks import SpotifyRateLimitError
 from downloader.utils import sanitize_and_strip_url
 
@@ -40,6 +41,7 @@ from ..models import (
     get_album_groups_to_ignore,
     get_album_types_to_download,
 )
+from ..task_priorities import TaskPriority
 from .core import (
     TaskCancelledException,
     check_and_update_progress,
@@ -1534,12 +1536,57 @@ def download_album_by_deezer_id(self: Any, deezer_album_id: int) -> None:
         raise
 
 
+def _spotify_priority(interactive: bool) -> Priority:
+    """Spotify gate priority for a single-song task.
+
+    Only the user-facing enqueue paths pass ``interactive=True``. The Celery
+    priority is not a usable signal: playlist syncs and repair commands queue
+    at the same priority as a user's click. Everything else is background work
+    and runs as BULK.
+    """
+    return Priority.INTERACTIVE if interactive else Priority.BULK
+
+
+# Longest a single rate-limit wait may be. A longer provider ban is retried in
+# slices, each of which re-checks the limit, instead of parking the task.
+MAX_RETRY_COUNTDOWN_SECONDS = 15 * 60
+_MIN_RETRY_COUNTDOWN_SECONDS = 30
+
+
+def _retry_when_rate_limited(
+    task: Any, exc: BaseException, task_history: Optional[TaskHistory] = None
+) -> NoReturn:
+    """Reschedule a single-song task after a provider rate limit.
+
+    The song is untouched (no failure counted). The history row stays RUNNING
+    for the retry to adopt, and its heartbeat is refreshed so the stuck-task
+    cleanup does not fail it while the task waits.
+    """
+    retry_after = min(
+        max(
+            int(getattr(exc, "retry_after_seconds", 0) or 0),
+            _MIN_RETRY_COUNTDOWN_SECONDS,
+        ),
+        MAX_RETRY_COUNTDOWN_SECONDS,
+    )
+    if task_history is not None:
+        update_task_progress(
+            task_history,
+            task_history.progress_percentage,
+            f"Provider rate limit; retrying in {retry_after}s",
+        )
+    raise task.retry(exc=exc, countdown=retry_after, max_retries=3)
+
+
 @celery_app.task(bind=True, name="library_manager.tasks.download_track_by_spotify_gid")
-def download_track_by_spotify_gid(self: Any, track_gid: str) -> None:
+def download_track_by_spotify_gid(
+    self: Any, track_gid: str, interactive: bool = False
+) -> None:
     """Download a single track by its Spotify GID.
 
     Looks up the Song in the database, resolves to Deezer if possible,
-    then downloads via FallbackDownloader.
+    then downloads via FallbackDownloader. ``interactive`` marks a
+    user-initiated request, whose Spotify lookups use the interactive priority.
     """
     task_history = None
     try:
@@ -1560,7 +1607,6 @@ def download_track_by_spotify_gid(self: Any, track_gid: str) -> None:
             return
 
         from .. import helpers
-        from .core import TaskPriority
 
         song = Song.objects.filter(gid=track_gid).first()
         if not song:
@@ -1568,7 +1614,9 @@ def download_track_by_spotify_gid(self: Any, track_gid: str) -> None:
 
         if song.deezer_id:
             helpers.enqueue_download_deezer_track(
-                song.id, priority=TaskPriority.TRACK_DOWNLOAD
+                song.id,
+                priority=TaskPriority.TRACK_DOWNLOAD,
+                interactive=interactive,
             )
             complete_task(task_history, success=True)
             return
@@ -1580,18 +1628,25 @@ def download_track_by_spotify_gid(self: Any, track_gid: str) -> None:
 
         if song.deezer_id:
             helpers.enqueue_download_deezer_track(
-                song.id, priority=TaskPriority.TRACK_DOWNLOAD
+                song.id,
+                priority=TaskPriority.TRACK_DOWNLOAD,
+                interactive=interactive,
             )
             complete_task(task_history, success=True)
             return
 
         # Fall back to FallbackDownloader with Song model fields
-        from .maintenance import _download_deezer_songs_via_fallback
+        from .maintenance import DownloadDeferred, _download_deezer_songs_via_fallback
 
         update_task_progress(task_history, 25.0, f"Downloading track: {song.name}")
-        downloaded, failed = _download_deezer_songs_via_fallback(
-            [song], task_history=task_history
-        )
+        try:
+            downloaded, failed = _download_deezer_songs_via_fallback(
+                [song],
+                task_history=task_history,
+                spotify_priority=_spotify_priority(interactive),
+            )
+        except DownloadDeferred as deferred:
+            _retry_when_rate_limited(self, deferred, task_history)
         if downloaded > 0:
             complete_task(task_history, success=True)
         else:
@@ -1619,11 +1674,13 @@ download_single_track = download_track_by_spotify_gid
 
 
 @celery_app.task(bind=True, name="library_manager.tasks.download_deezer_track")
-def download_deezer_track(self: Any, song_id: int) -> None:
+def download_deezer_track(self: Any, song_id: int, interactive: bool = False) -> None:
     """Download a single track by Song database ID using FallbackDownloader.
 
     Used for songs sourced from Deezer that don't have a Spotify URI.
     Fetches metadata from Deezer API and downloads via YouTube/Tidal/Qobuz.
+    ``interactive`` marks a user-initiated request, whose Spotify lookups use
+    the interactive priority.
     """
     from downloader.providers.fallback import FallbackDownloader
 
@@ -1650,9 +1707,14 @@ def download_deezer_track(self: Any, song_id: int) -> None:
             logger.info(f"Task cancelled for song {song_id}")
             return
 
-        from .maintenance import _build_track_metadata
+        from .maintenance import _is_rate_limit_error, _single_song_metadata
 
-        metadata = _build_track_metadata(song)
+        try:
+            metadata = _single_song_metadata(song, _spotify_priority(interactive))
+        except Exception as exc:
+            if _is_rate_limit_error(exc):
+                _retry_when_rate_limited(self, exc, task_history)
+            raise
 
         update_task_progress(
             task_history, 25.0, f"Downloading: {song.name} via fallback providers"
@@ -1728,6 +1790,8 @@ def download_deezer_track(self: Any, song_id: int) -> None:
             logger.warning(error_msg)
             complete_task(task_history, success=False, error_message=error_msg)
 
+    except CeleryRetry:
+        raise
     except Exception as e:
         error_msg = f"Error downloading Deezer track {song_id}: {str(e)}"
         logger.error(error_msg)

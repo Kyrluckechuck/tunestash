@@ -172,12 +172,14 @@ def _queue_download(song: Song) -> None:
     if song.deezer_id:
         download_deezer_track.apply_async(
             args=[song.id],
+            kwargs={"interactive": True},
             queue=_QUEUETIP_DOWNLOAD_QUEUE,
             priority=_QUEUETIP_DOWNLOAD_PRIORITY,
         )
     elif song.gid:
         download_track_by_spotify_gid.apply_async(
             args=[song.gid],
+            kwargs={"interactive": True},
             queue=_QUEUETIP_DOWNLOAD_QUEUE,
             priority=_QUEUETIP_DOWNLOAD_PRIORITY,
         )

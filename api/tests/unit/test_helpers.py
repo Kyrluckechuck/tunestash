@@ -245,8 +245,8 @@ class TestTaskDeduplication(TestCase):
         assert is_pending is False
         assert reason == ""
 
-        # The completed TaskResult should have been deleted to allow re-queuing
-        assert not TaskResult.objects.filter(task_id=task_id).exists()
+        # The result backend overwrites the row by task id, so it is kept.
+        assert TaskResult.objects.filter(task_id=task_id).exists()
 
     def test_is_task_pending_or_running_checks_task_history(self):
         """is_task_pending_or_running should also check TaskHistory for running tasks."""
@@ -296,5 +296,9 @@ class TestTaskDeduplication(TestCase):
         assert is_pending is False
         assert reason == ""
 
-        # The failed TaskHistory should have been deleted to allow re-queuing
+        # The failed row is archived under another id: the id is free to
+        # re-queue and the history survives.
         assert not TaskHistory.objects.filter(task_id=task_id).exists()
+        assert TaskHistory.objects.filter(
+            entity_id="testfailed", status="FAILED"
+        ).exists()

@@ -40,6 +40,24 @@ def generate_task_id(task_name: str, *args: object, **kwargs: object) -> str:
     return f"{task_name}-{task_hash[:12]}"
 
 
+def _archive_terminal_history(task_history: TaskHistory) -> None:
+    """Free a finished row's task id for the next attempt, keeping the row.
+
+    ``task_id`` is unique and deterministic, so the next attempt can only claim
+    it once this row stops holding it. Renaming (rather than deleting) keeps
+    the attempt's status, error and provider outcomes. The update is limited to
+    terminal rows so a row that became active again is never renamed.
+    """
+    archived_id = f"{task_history.task_id[:200]}~{task_history.pk}"
+    logger.info(
+        f"[DEDUP] Archiving {task_history.status} TaskHistory for "
+        f"{task_history.task_id} as {archived_id}"
+    )
+    TaskHistory.objects.filter(
+        pk=task_history.pk, status__in=TaskHistory.TERMINAL_STATUSES
+    ).update(task_id=archived_id)
+
+
 def is_task_pending_or_running(task_id: str) -> tuple[bool, str]:
     """
     Check if a task with the given ID is currently pending or running.
@@ -47,8 +65,10 @@ def is_task_pending_or_running(task_id: str) -> tuple[bool, str]:
     Checks both TaskResult (Celery's result backend) and TaskHistory (app tracking)
     to catch tasks at any stage of execution.
 
-    If a task exists but is in a terminal state (SUCCESS, FAILURE, etc.), the old
-    records are deleted to allow re-queuing with the same deterministic task ID.
+    If a TaskHistory row exists in a terminal state, it is archived under another
+    task id so the deterministic id is free for the next attempt while the
+    finished row (and its provider outcomes) stays as history. Terminal
+    TaskResult rows are left alone: the result backend overwrites them by task id.
 
     Args:
         task_id: The Celery task ID to check
@@ -70,12 +90,6 @@ def is_task_pending_or_running(task_id: str) -> tuple[bool, str]:
         task_result = TaskResult.objects.get(task_id=task_id)
         if task_result.status in task_result_active_states:
             return True, f"TaskResult.status={task_result.status}"
-        # Terminal state - delete so we can re-queue with same task_id
-        logger.info(
-            f"[DEDUP] Clearing stale TaskResult for {task_id} "
-            f"(status={task_result.status})"
-        )
-        task_result.delete()
     except TaskResult.DoesNotExist:
         pass
 
@@ -93,12 +107,10 @@ def is_task_pending_or_running(task_id: str) -> tuple[bool, str]:
                 f"[DEDUP] Reclaiming stale PENDING claim for {task_id} "
                 f"(queued {task_history.started_at})"
             )
-        # Terminal state - delete so we can re-queue with same task_id
-        logger.info(
-            f"[DEDUP] Clearing stale TaskHistory for {task_id} "
-            f"(status={task_history.status})"
-        )
-        task_history.delete()
+            # A claim that never started carries no history worth keeping.
+            task_history.delete()
+        else:
+            _archive_terminal_history(task_history)
     except TaskHistory.DoesNotExist:
         pass
 
@@ -290,13 +302,17 @@ def enqueue_download_album_by_deezer_id(
     )
 
 
-def enqueue_download_deezer_track(song_id: int, priority: Optional[int] = None) -> bool:
+def enqueue_download_deezer_track(
+    song_id: int, priority: Optional[int] = None, interactive: bool = False
+) -> bool:
+    """Queue a single-song download; ``interactive`` marks a user-initiated one."""
     from .tasks import download_deezer_track
 
     return enqueue_deduped(
         download_deezer_track,
         task_id=_dedup_task_id("library_manager.tasks.download_deezer_track", song_id),
         args=[song_id],
+        kwargs={"interactive": True} if interactive else None,
         priority=priority,
         task_type="DOWNLOAD",
         entity_type="TRACK",
@@ -305,8 +321,9 @@ def enqueue_download_deezer_track(song_id: int, priority: Optional[int] = None) 
 
 
 def enqueue_download_track_by_spotify_gid(
-    track_gid: str, priority: Optional[int] = None
+    track_gid: str, priority: Optional[int] = None, interactive: bool = False
 ) -> bool:
+    """Queue a gid download; ``interactive`` marks a user-initiated one."""
     from .tasks import download_track_by_spotify_gid
 
     return enqueue_deduped(
@@ -315,6 +332,7 @@ def enqueue_download_track_by_spotify_gid(
             "library_manager.tasks.download_track_by_spotify_gid", track_gid
         ),
         args=[track_gid],
+        kwargs={"interactive": True} if interactive else None,
         priority=priority,
         task_type="DOWNLOAD",
         entity_type="TRACK",
