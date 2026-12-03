@@ -21,7 +21,7 @@ def normalize_spotify_url(url: str) -> str:
     return url
 
 
-def normalize_playlist_urls(apps, schema_editor):  # type: ignore[no-untyped-def]
+def normalize_playlist_urls(apps, schema_editor):
     """Normalize all existing TrackedPlaylist URLs by removing tracking parameters."""
     TrackedPlaylist = apps.get_model("library_manager", "TrackedPlaylist")
 
@@ -39,7 +39,7 @@ def normalize_playlist_urls(apps, schema_editor):  # type: ignore[no-untyped-def
         print(f"Normalized {updated_count} playlist URL(s)")
 
 
-def reverse_normalize(apps, schema_editor):  # type: ignore[no-untyped-def]
+def reverse_normalize(apps, schema_editor):
     """Reverse migration - no-op as we can't restore original URLs."""
     pass
 

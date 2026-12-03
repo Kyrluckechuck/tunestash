@@ -14,9 +14,18 @@ import logging
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Protocol, cast
 
 logger = logging.getLogger(__name__)
+
+
+class _StreamInfo(Protocol):
+    """Stream properties read from mutagen, which leaves ``FileType.info`` untyped."""
+
+    length: float
+    bitrate: int
+    sample_rate: int
+    channels: int
 
 
 class AudioFormat(Enum):
@@ -223,6 +232,9 @@ class AudioValidator:
         try:
             audio = MP4(str(file_path))
             info = audio.info
+            if info is None:
+                logger.error(f"MP4 file has no stream info: {file_path}")
+                return None
 
             # Duration in seconds -> milliseconds
             duration_ms = int(info.length * 1000)
@@ -278,7 +290,10 @@ class AudioValidator:
 
         try:
             audio = MP3(str(file_path))
-            info = audio.info
+            if audio.info is None:
+                logger.error(f"MP3 file has no stream info: {file_path}")
+                return None
+            info = cast("_StreamInfo", audio.info)
 
             duration_ms = int(info.length * 1000)
             bitrate_kbps = int(info.bitrate / 1000) if info.bitrate else None
@@ -302,7 +317,10 @@ class AudioValidator:
 
         try:
             audio = OggOpus(str(file_path))
-            info = audio.info
+            if audio.info is None:
+                logger.error(f"Opus file has no stream info: {file_path}")
+                return None
+            info = cast("_StreamInfo", audio.info)
 
             duration_ms = int(info.length * 1000)
 
@@ -334,7 +352,7 @@ class AudioValidator:
             if audio is None or audio.info is None:
                 return None
 
-            info = audio.info
+            info = cast("_StreamInfo", audio.info)
             duration_ms = int(info.length * 1000)
 
             # Try to get bitrate

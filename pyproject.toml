@@ -33,124 +33,43 @@ dependencies = [
     "asgiref>=3.7",
 ]
 
-[tool.mypy]
-python_version = "3.13"
-warn_return_any = true
-warn_unused_configs = true
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-check_untyped_defs = true
-disallow_untyped_decorators = true
-no_implicit_optional = true
-warn_redundant_casts = true
-warn_unused_ignores = true
-warn_no_return = true
-warn_unreachable = true
-strict_equality = true
-explicit_package_bases = true
-plugins = [
-  "strawberry.ext.mypy_plugin",
-]
-exclude = [
-  "api/src/tests/",
-  "src/tests/",
-]
+[tool.ty.environment]
+python-version = "3.13"
+# Imports resolve relative to api/ (the /app mount in Docker): `src.*`,
+# `library_manager.*`, `downloader.*`, `celery_app`.
+root = ["./api"]
 
-[[tool.mypy.overrides]]
-module = [
-    "django.*",
-    "library_manager.*",
-    "spotipy.*",
-    "huey.*",
-    "huey_monitor.*",
-    "base62.*",
-    "celery.*",
-    "django_celery_beat.*",
-    "django_celery_results.*",
-    "psutil",
-    "psutil.*",
-    "deezer",
-    "deezer.*",
-    "httpx",
-    "httpx.*",
-]
-ignore_missing_imports = true
+[tool.ty.src]
+include = ["api"]
+exclude = ["api/**/migrations"]
 
-[[tool.mypy.overrides]]
-module = [
-    "api.src.tests.*",
-]
-ignore_errors = true
+[tool.ty.rules]
+# Unused suppression comments, redundant casts and deprecated APIs are
+# errors. All other rules keep their default severity; warnings also fail the
+# run (terminal.error-on-warning defaults to true).
+unused-ignore-comment = "error"
+redundant-cast = "error"
+deprecated = "error"
 
-[[tool.mypy.overrides]]
-module = [
-    "api.tests.*",
-]
-ignore_errors = true
+# Tests deliberately probe invalid inputs and narrow GraphQL/Mock results at
+# runtime. They still get unresolved-name, call signature, and import checks;
+# only the rules that fire on those patterns are off here.
+[[tool.ty.overrides]]
+include = ["api/tests/**", "api/src/tests/**"]
 
-[[tool.mypy.overrides]]
-module = [
-  "api.src.services.artist",
-  "api.src.services.album",
-  "api.src.services.song",
-  "api.src.services.playlist",
-  "api.src.services.history",
-  "api.src.services.task_history",
-  "api.library_manager.helpers",
-]
-disable_error_code = ["attr-defined", "call-arg", "var-annotated"]
+[tool.ty.overrides.rules]
+abstract-class-instantiation = "ignore"
+invalid-argument-type = "ignore"
+invalid-assignment = "ignore"
+missing-attribute = "ignore"
+missing-union-attribute = "ignore"
+not-subscriptable = "ignore"
+unsupported-operator = "ignore"
 
-[[tool.mypy.overrides]]
-module = [
-  "services.*",
-]
-disable_error_code = ["attr-defined"]
-
-# Django model field type annotations are handled by Django's ORM
-[[tool.mypy.overrides]]
-module = [
-    "library_manager.models",
-    "library_manager.helpers",
-    "queuetip.models",
-]
-disable_error_code = ["var-annotated", "attr-defined", "no-any-return"]
-
-# Queuetip Celery tasks use @shared_task decorator which has no type stubs
-[[tool.mypy.overrides]]
-module = [
-    "queuetip.tasks",
-]
-disable_error_code = ["misc"]
-
-# Django management commands, signals, and Celery tasks
-[[tool.mypy.overrides]]
-module = [
-    "api.library_manager.management.commands.*",
-    "api.library_manager.signals",
-    "api.library_manager.tasks",
-    "api.library_manager.tasks.*",
-    "library_manager.tasks",
-    "library_manager.tasks.*",
-    "api.downloader.*",
-    "api.celery_app",
-]
-disable_error_code = ["no-untyped-def", "misc"]
-
-# GraphQL schema return type mismatches (often false positives with Strawberry)
-[[tool.mypy.overrides]]
-module = [
-    "api.src.schema.*",
-    "src.schema.*",
-]
-disable_error_code = ["return-value", "call-arg"]
-
-# Temporarily suppress errors for files with extensive Django/Celery integration issues
-[[tool.mypy.overrides]]
-module = [
-  "library_manager.tasks",
-  "downloader.*",
-]
-ignore_errors = true
+[tool.ty.analysis]
+# Only `ty: ignore[rule]` suppresses a finding; stray `type: ignore` comments
+# are plain comments so they cannot hide errors.
+respect-type-ignore-comments = false
 
 [tool.black]
 line-length = 88
@@ -162,7 +81,6 @@ extend-exclude = '''
   \.eggs
   | \.git
   | \.hg
-  | \.mypy_cache
   | \.tox
   | \.venv
   | build
@@ -211,7 +129,6 @@ target-version = "py313"
 extend-exclude = [
     ".eggs",
     ".git",
-    ".mypy_cache",
     ".tox",
     ".venv",
     "build",

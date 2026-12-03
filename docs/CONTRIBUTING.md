@@ -96,13 +96,13 @@ make test-frontend-coverage  # Frontend with coverage report
 ### Linting and Formatting
 ```bash
 make lint                    # Check code quality (all)
-make lint-api               # Python linting (flake8, mypy, etc.)
+make lint-api               # Python linting (flake8, ty, etc.)
 make lint-frontend          # TypeScript/React linting
 make format                 # Auto-fix formatting issues
 ```
 
 ### Standards
-- **Python**: Black formatting, isort imports, mypy type checking, flake8 linting
+- **Python**: Black formatting, isort imports, ty type checking, flake8 linting
 - **TypeScript**: ESLint with React rules, Prettier formatting
 - **Testing**: 80%+ coverage target for critical paths
 - **Git**: Conventional commit messages preferred

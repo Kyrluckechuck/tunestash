@@ -138,7 +138,7 @@ except ImportError:
     pass
 
 # Internal IPs and dev-only apps
-if settings.DEBUG:  # type: ignore[name-defined]
+if settings.DEBUG:
     INTERNAL_IPS = ["127.0.0.1", "10.0.2.2"]  # For Docker, VMs
 
     try:

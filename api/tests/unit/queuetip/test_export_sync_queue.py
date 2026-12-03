@@ -1,5 +1,6 @@
 """QueueTip export sync queue/task lifecycle tests."""
 
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.utils import timezone
@@ -237,7 +238,7 @@ def test_guard_heartbeat_advances_claim_and_survives_false_stuck_window() -> Non
     claim = _claim(target.id, "heartbeat")
     claim.status = "RUNNING"
     claim.save(update_fields=["status"])
-    old = timezone.now() - timezone.timedelta(minutes=11)
+    old = timezone.now() - timedelta(minutes=11)
     TaskHistory.objects.filter(pk=claim.pk).update(started_at=old, last_heartbeat=old)
     claim.refresh_from_db()
     assert claim.is_stuck() is True

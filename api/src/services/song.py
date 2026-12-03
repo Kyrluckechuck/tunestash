@@ -1,10 +1,5 @@
-"""Song service.
+"""Song service."""
 
-Note: Strawberry runtime-decorated types trigger attr-defined false-positives in MyPy
-when instantiated. We disable that check for this module to avoid noisy errors.
-"""
-
-# mypy: disable-error-code=attr-defined
 from typing import Any, List, Optional
 
 from django.db.models import Exists, OuterRef, Q

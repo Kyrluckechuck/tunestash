@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 from django.utils import timezone
 
 import deezer
+import deezer.exceptions
 import pytest
 from celery.exceptions import Retry
 

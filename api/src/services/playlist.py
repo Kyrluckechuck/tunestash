@@ -1,4 +1,3 @@
-# mypy: disable-error-code=attr-defined
 from typing import Any, List, Optional, cast
 
 from django.db.models import Q

@@ -311,8 +311,8 @@ class SongUpgradeService:
         def get_song_metadata(db_song: Song) -> tuple[str, str, Optional[str]]:
             from library_manager.artist_credits import source_credit_for
 
-            artist = str(db_song.primary_artist.name)  # type: ignore[attr-defined]
-            album = str(db_song.album.name) if db_song.album else None  # type: ignore[attr-defined]
+            artist = str(db_song.primary_artist.name)
+            album = str(db_song.album.name) if db_song.album else None
             # The matcher sees the track's own full credit (lead first), the
             # same as the album download path.
             return artist, source_credit_for(db_song), album

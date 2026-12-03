@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone_utc
 from email.utils import parsedate_to_datetime
 from enum import Enum
-from typing import Iterator, Optional
+from typing import Generator, Optional
 
 from django.db import connection, transaction
 from django.utils import timezone
@@ -76,7 +76,7 @@ def get_priority() -> Priority:
 
 
 @contextmanager
-def set_priority(priority: Priority) -> Iterator[None]:
+def set_priority(priority: Priority) -> Generator[None]:
     """Set the gate priority for this context and always restore the prior one.
 
     ContextVars are per-thread/per-async-task, so this is safe with both plain

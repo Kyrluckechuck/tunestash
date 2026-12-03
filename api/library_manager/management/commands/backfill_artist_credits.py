@@ -41,7 +41,7 @@ from library_manager.artist_credits import (
     resolve_credits,
     same_name_different_id,
 )
-from library_manager.models import Artist, ContributingArtist, Song
+from library_manager.models import Album, Artist, ContributingArtist, Song
 from src.providers.metadata_base import ArtistCredit, TrackResult
 
 CATEGORY_ALREADY_LEAD = "primary_is_lead"
@@ -59,6 +59,15 @@ RETRYABLE_OUTCOMES = frozenset(
         "skip_changed_concurrently",
     }
 )
+
+
+@dataclass
+class _DestinationProbe:
+    """Stand-in for a Song when planning the path under a proposed lead artist."""
+
+    primary_artist: Optional[Artist]
+    album: Optional[Album]
+    name: str
 
 
 @dataclass
@@ -202,24 +211,25 @@ class Command(BaseCommand):
     def _path_change(self, song: Song, lead_name: str) -> tuple[Optional[str], bool]:
         if not song.file_path_ref:
             return None, False
-        from types import SimpleNamespace
-
         from library_manager.tasks.metadata import (  # pylint: disable=import-outside-toplevel
             _metadata_destination,
         )
 
         # A shallow Django-model copy recursively copies related objects and
         # can hang; the path helper only reads these three attributes.
-        probe = SimpleNamespace(
+        probe = _DestinationProbe(
             primary_artist=Artist(name=lead_name),
             album=song.album,
             name=song.name,
         )
+        current_path = song.file_path
+        if current_path is None:
+            return None, False
         try:
-            destination = str(_metadata_destination(probe, Path(song.file_path)))
+            destination = str(_metadata_destination(probe, Path(current_path)))
         except Exception:  # pylint: disable=broad-exception-caught
             return None, False
-        return destination, destination != song.file_path
+        return destination, destination != current_path
 
     def _plan_song(self, song: Song) -> SongPlan:
         plan = SongPlan(

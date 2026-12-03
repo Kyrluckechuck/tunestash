@@ -45,7 +45,7 @@ def _merge_song(source: Song, target: Song) -> None:
     carry_gid = source.gid if not target.gid else None
     carry_youtube_id = source.youtube_id if not target.youtube_id else None
     carry_isrc = source.isrc if not target.isrc else None
-    carry_album_id = source.album_id if not target.album_id else None  # type: ignore[attr-defined]
+    carry_album_id = source.album_id if not target.album_id else None
 
     # If source has better download quality, keep its download data
     carry_download = source.bitrate > target.bitrate
@@ -53,7 +53,7 @@ def _merge_song(source: Song, target: Song) -> None:
     if carry_download:
         dl_fields = {
             "bitrate": source.bitrate,
-            "file_path_ref_id": source.file_path_ref_id,  # type: ignore[attr-defined]
+            "file_path_ref_id": source.file_path_ref_id,
             "downloaded": source.downloaded,
             "download_provider": source.download_provider,
         }
@@ -97,7 +97,7 @@ def _merge_song(source: Song, target: Song) -> None:
         target.isrc = carry_isrc
         updated_fields.append("isrc")
     if carry_album_id:
-        target.album_id = carry_album_id  # type: ignore[attr-defined]
+        target.album_id = carry_album_id
         updated_fields.append("album")
     for field, value in dl_fields.items():
         setattr(target, field, value)
@@ -465,9 +465,9 @@ class Command(BaseCommand):
                 if not quiet:
                     first_song = songs[0]
                     pa = first_song.primary_artist
-                    artist_name = pa.name if pa else "Unknown"  # type: ignore[attr-defined]
+                    artist_name = pa.name if pa else "Unknown"
                     alb = first_song.album
-                    album_name = alb.name if alb else "N/A"  # type: ignore[attr-defined]
+                    album_name = alb.name if alb else "N/A"
                     self.stdout.write(
                         f"  ISRC={group['isrc']} artist='{artist_name}' "
                         f"album='{album_name}': keep id={keeper.id} "
@@ -618,7 +618,8 @@ class Command(BaseCommand):
             return
 
         dry_run: bool = bool(options["dry_run"])
-        limit: int | None = options.get("limit")  # type: ignore[assignment]
+        raw_limit = options.get("limit")
+        limit = raw_limit if isinstance(raw_limit, int) else None
         quiet: bool = bool(options["quiet"])
 
         if dry_run:

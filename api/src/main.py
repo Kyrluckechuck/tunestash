@@ -186,7 +186,7 @@ def create_app() -> FastAPI:
         await initialize_spotify_client()
 
     # Local import to ensure Django setup is complete and satisfy flake8 E402
-    from .schema import schema  # pylint: disable=import-error,no-name-in-module
+    from .schema import schema
 
     graphql_app = GraphQLRouter(schema)
     app.include_router(graphql_app, prefix="/graphql")

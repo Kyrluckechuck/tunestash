@@ -19,7 +19,7 @@ def convert_hex_gid_to_base62(hex_gid: str) -> str | None:
         return None
 
     try:
-        import base62  # type: ignore[import-untyped]
+        import base62
 
         # Convert hex string to integer
         gid_int = int(hex_gid, 16)
@@ -45,7 +45,7 @@ def is_valid_base62_id(spotify_id: str) -> bool:
     return spotify_id.isalnum()
 
 
-def normalize_artist_gids(apps, schema_editor):  # type: ignore[no-untyped-def]
+def normalize_artist_gids(apps, schema_editor):
     """Normalize all Artist GIDs from hex to base62 format."""
     Artist = apps.get_model("library_manager", "Artist")
     from django.db import connection
@@ -101,7 +101,7 @@ def normalize_artist_gids(apps, schema_editor):  # type: ignore[no-untyped-def]
         print(f"Updated {albums_updated} album artist references")
 
 
-def normalize_song_gids(apps, schema_editor):  # type: ignore[no-untyped-def]
+def normalize_song_gids(apps, schema_editor):
     """Normalize all Song GIDs from hex to base62 format."""
     Song = apps.get_model("library_manager", "Song")
 
@@ -135,7 +135,7 @@ def normalize_song_gids(apps, schema_editor):  # type: ignore[no-untyped-def]
         print(f"Deleted {songs_deleted} duplicate song(s)")
 
 
-def reverse_normalize(apps, schema_editor):  # type: ignore[no-untyped-def]
+def reverse_normalize(apps, schema_editor):
     """Reverse migration - no-op as we can't restore original GIDs."""
     pass
 

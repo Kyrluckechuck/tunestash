@@ -35,7 +35,7 @@ EXTENSIONLESS_FILES = {
 IGNORE_DIRS = {
     'node_modules', 'dist', 'build', 'coverage', '.git',
     '.husky', '.vscode', '.idea', '__pycache__', '.pytest_cache',
-    '.mypy_cache', '.venv', 'venv', 'env', '.env',
+    '.venv', 'venv', 'env', '.env',
     'htmlcov', '.coverage', 'target', 'bin', 'obj'
 }
 

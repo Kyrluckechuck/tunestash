@@ -67,4 +67,4 @@ def test_require_owner_rejects_member():
 
 def test_require_member_rejects_anonymous():
     with pytest.raises(PermissionDeniedError):
-        require_member(None, None)  # type: ignore[arg-type]
+        require_member(None, None)

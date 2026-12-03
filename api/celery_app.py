@@ -131,7 +131,7 @@ app.conf.result_extended = True
 app.conf.task_track_started = True
 
 
-@app.task(bind=True, name="celery_app.debug_task")  # type: ignore[misc]
+@app.task(bind=True, name="celery_app.debug_task")
 def debug_task(self: "Celery.Task") -> None:
     """Debug task for testing Celery configuration."""
     print(f"Request: {self.request!r}")
@@ -142,7 +142,7 @@ def debug_task(self: "Celery.Task") -> None:
 # ============================================================================
 
 
-@task_prerun.connect  # type: ignore[misc]
+@task_prerun.connect
 def task_prerun_close_old_connections(**_kwargs: Any) -> None:
     """Close stale Django DB connections before each task runs.
 
@@ -247,7 +247,7 @@ _register_signal_handlers()
 # ============================================================================
 
 
-@worker_process_init.connect  # type: ignore[misc]
+@worker_process_init.connect
 def worker_process_init_handler(sender: Any = None, **kwargs: Any) -> None:
     """Log when worker process starts and clean up orphaned tasks."""
     from src.app_settings.registry import get_setting_with_default
@@ -268,7 +268,7 @@ def worker_process_init_handler(sender: Any = None, **kwargs: Any) -> None:
     _log_spotify_rate_limit_status()
 
 
-@worker_ready.connect  # type: ignore[misc]
+@worker_ready.connect
 def worker_ready_handler(sender: Any = None, **kwargs: Any) -> None:
     """Fail tasks orphaned by the previous worker, once per worker boot."""
     _cleanup_orphaned_tasks()
@@ -352,7 +352,7 @@ def _log_spotify_rate_limit_status() -> None:
         logger.warning(f"[SPOTIFY API] Could not check rate limit status: {e}")
 
 
-@worker_process_shutdown.connect  # type: ignore[misc]
+@worker_process_shutdown.connect
 def worker_process_shutdown_handler(sender: Any = None, **kwargs: Any) -> None:
     """Log when worker process shuts down (only if diagnostics enabled)."""
     from src.app_settings.registry import get_setting_with_default
@@ -365,7 +365,7 @@ def worker_process_shutdown_handler(sender: Any = None, **kwargs: Any) -> None:
         log_process_state("Worker process shutdown")
 
 
-@worker_shutdown.connect  # type: ignore[misc]
+@worker_shutdown.connect
 def worker_shutdown_handler(sender: Any = None, **kwargs: Any) -> None:
     """Log when main worker shuts down (only if diagnostics enabled)."""
     from src.app_settings.registry import get_setting_with_default
@@ -446,7 +446,7 @@ def request_worker_shutdown() -> None:
         logger.error(f"[MEMORY] Failed to request worker shutdown: {e}")
 
 
-@task_postrun.connect  # type: ignore[misc]
+@task_postrun.connect
 def task_postrun_memory_check(
     sender: Any = None,
     task_id: Optional[str] = None,

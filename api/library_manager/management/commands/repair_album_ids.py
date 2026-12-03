@@ -1,5 +1,3 @@
-# mypy: disable-error-code=attr-defined
-# mypy: disable-error-code=arg-type
 """Repair ``Album.deezer_id`` values that point at the wrong Deezer release.
 
 The Spotify album UPC is the authoritative release key: Deezer indexes some

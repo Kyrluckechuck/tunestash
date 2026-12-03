@@ -13,7 +13,7 @@ import random
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Optional, TypedDict
 
 import requests
 from asgiref.sync import sync_to_async
@@ -23,8 +23,17 @@ logger = logging.getLogger(__name__)
 # Default config URL - points to the tidal-ui repo's config file
 DEFAULT_CONFIG_URL = "https://raw.githubusercontent.com/uimaxbai/tidal-ui/refs/heads/main/src/lib/config.ts"
 
+
+class EndpointSpec(TypedDict):
+    """Static endpoint definition, keyed like the upstream tidal-ui config."""
+
+    name: str
+    baseUrl: str
+    weight: int
+
+
 # Fallback endpoints if config fetch fails
-FALLBACK_ENDPOINTS = [
+FALLBACK_ENDPOINTS: list[EndpointSpec] = [
     {"name": "squid-api", "baseUrl": "https://triton.squid.wtf", "weight": 30},
     {"name": "hund", "baseUrl": "https://hund.qqdl.site", "weight": 15},
     {"name": "katze", "baseUrl": "https://katze.qqdl.site", "weight": 15},

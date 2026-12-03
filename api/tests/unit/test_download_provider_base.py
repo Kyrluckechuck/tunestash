@@ -2,6 +2,7 @@
 Tests for the download provider base classes and utilities.
 """
 
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
@@ -501,6 +502,8 @@ class ConcreteProvider(DownloadProvider):
         album: str | None = None,
         isrc: str | None = None,
         duration_ms: int | None = None,
+        search_alternate_isrcs: Iterable[str] | None = None,
+        excluded_track_ids: Iterable[str] | None = None,
     ) -> TrackMatch | None:
         return TrackMatch(
             provider=self.name,

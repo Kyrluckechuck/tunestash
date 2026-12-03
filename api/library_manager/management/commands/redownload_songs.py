@@ -1,5 +1,3 @@
-# mypy: disable-error-code=attr-defined
-# mypy: disable-error-code=no-any-return
 """Re-download specific songs so the matcher can pick a different recording.
 
 The current downloaded file is treated as a rejected provider candidate, which

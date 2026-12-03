@@ -39,10 +39,7 @@ def _update_playlist_songs(
     Creates/updates entries to match the ordered list of songs.
     Removes entries for songs no longer in the playlist.
     """
-    existing = {
-        ps.song_id: ps  # type: ignore[attr-defined]
-        for ps in PlaylistSong.objects.filter(playlist=playlist)
-    }
+    existing = {ps.song_id: ps for ps in PlaylistSong.objects.filter(playlist=playlist)}
     new_song_ids = set()
 
     to_create: list[PlaylistSong] = []

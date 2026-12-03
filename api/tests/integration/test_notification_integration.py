@@ -20,7 +20,7 @@ if "src.services" not in sys.modules:
     from pathlib import Path as _Path
 
     _stub_pkg = ModuleType("src.services")
-    _stub_pkg.__path__ = []  # type: ignore[attr-defined]
+    _stub_pkg.__path__ = []
     sys.modules["src.services"] = _stub_pkg
 
     _services_dir = _Path(__file__).resolve().parents[2] / "src" / "services"

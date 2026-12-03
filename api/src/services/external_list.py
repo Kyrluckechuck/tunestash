@@ -1,4 +1,3 @@
-# mypy: disable-error-code=attr-defined
 """Service for managing external music lists (Last.fm, ListenBrainz, YouTube Music)."""
 
 import logging

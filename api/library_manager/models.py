@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -12,7 +12,7 @@ from django.db import models, transaction
 from django.db.models import F, IntegerChoices, QuerySet, Sum, TextChoices
 from django.utils import timezone
 
-# TypedModelMeta is only needed for type checking with mypy
+# TypedModelMeta is only needed for static type checking
 # At runtime, we can use type (regular metaclass) as a fallback
 if TYPE_CHECKING:
     from django_stubs_ext.db.models import TypedModelMeta
@@ -211,7 +211,7 @@ class Artist(models.Model):
         ]
         constraints = [
             models.CheckConstraint(
-                check=~(
+                condition=~(
                     models.Q(gid__isnull=True)
                     & models.Q(deezer_id__isnull=True)
                     & models.Q(youtube_id__isnull=True)
@@ -414,6 +414,11 @@ class Song(models.Model):
         ),
     )
 
+    if TYPE_CHECKING:
+        primary_artist_id: int
+        album_id: int | None
+        file_path_ref_id: int | None
+
     def clean(self) -> None:
         """Validate model fields before saving."""
         from library_manager.validators import is_valid_spotify_id
@@ -435,7 +440,7 @@ class Song(models.Model):
         """Get the file path as a Path object for filesystem operations."""
         return Path(self.file_path_ref.path) if self.file_path_ref else None
 
-    @file_path.setter  # type: ignore[no-redef,misc]
+    @file_path.setter
     def file_path(self, path: str | None) -> None:
         """Set the file path using the existing method."""
         self.set_file_path(path)
@@ -602,7 +607,7 @@ class Song(models.Model):
         ]
         constraints = [
             models.CheckConstraint(
-                check=~(
+                condition=~(
                     models.Q(gid__isnull=True)
                     & models.Q(deezer_id__isnull=True)
                     & models.Q(youtube_id__isnull=True)
@@ -648,6 +653,9 @@ class ArtistIdAlias(models.Model):
     )
     created_at: models.DateTimeField = models.DateTimeField(auto_now_add=True)
 
+    if TYPE_CHECKING:
+        artist_id: int
+
     class Meta(TypedModelMeta):
         app_label = "library_manager"
         db_table = "artist_id_alias"
@@ -664,6 +672,10 @@ class ArtistIdAlias(models.Model):
 class ContributingArtist(models.Model):
     song: models.ForeignKey = models.ForeignKey(Song, on_delete=models.CASCADE)
     artist: models.ForeignKey = models.ForeignKey(Artist, on_delete=models.CASCADE)
+
+    if TYPE_CHECKING:
+        song_id: int
+        artist_id: int
 
     class Meta(TypedModelMeta):
         app_label = "library_manager"
@@ -1049,6 +1061,9 @@ class Album(models.Model):
     album_type: models.CharField = models.CharField(max_length=100, null=True)
     album_group: models.CharField = models.CharField(max_length=100, null=True)
 
+    if TYPE_CHECKING:
+        artist_id: int
+
     @property
     def desired_album_type(self) -> bool:
         return (
@@ -1141,7 +1156,7 @@ class Album(models.Model):
         ]
         constraints = [
             models.CheckConstraint(
-                check=~(
+                condition=~(
                     models.Q(spotify_gid__isnull=True)
                     & models.Q(deezer_id__isnull=True)
                     & models.Q(youtube_id__isnull=True)
@@ -1556,7 +1571,7 @@ class SpotifyRateLimitState(models.Model):
             instance = cls.objects.select_for_update().get_or_create(
                 key="spotify_rate_limit"
             )[0]
-            instance.rate_limited_until = timezone.now() + timezone.timedelta(
+            instance.rate_limited_until = timezone.now() + timedelta(
                 seconds=retry_after_seconds
             )
             # Significantly increase pressure after a 429
@@ -1725,6 +1740,9 @@ class PendingMetadataUpdate(models.Model):
     detected_at: models.DateTimeField = models.DateTimeField(auto_now_add=True)
     resolved_at: models.DateTimeField = models.DateTimeField(null=True, blank=True)
 
+    if TYPE_CHECKING:
+        content_type_id: int
+
     def __str__(self) -> str:
         return (
             f"{self.content_type.model} #{self.object_id}: "
@@ -1855,6 +1873,9 @@ class SongUpgradeAttempt(models.Model):
         default="",
         help_text="Error details for failed attempts",
     )
+
+    if TYPE_CHECKING:
+        song_id: int
 
     def __str__(self) -> str:
         result_label = UpgradeAttemptResult(self.result).label
@@ -2031,6 +2052,10 @@ class ExternalListTrack(models.Model):
     created_at: models.DateTimeField = models.DateTimeField(auto_now_add=True)
     mapped_at: models.DateTimeField = models.DateTimeField(null=True, blank=True)
 
+    if TYPE_CHECKING:
+        external_list_id: int
+        song_id: int | None
+
     class Meta(TypedModelMeta):
         app_label = "library_manager"
         db_table = "external_list_tracks"
@@ -2101,6 +2126,9 @@ class SongLyricsStatus(models.Model):
     # Backoff schedule in days, indexed by attempt_count
     BACKOFF_DAYS = [0, 1, 3, 7, 14, 30, 90]
 
+    if TYPE_CHECKING:
+        song_id: int
+
     def get_backoff_days(self) -> int:
         if self.attempt_count < len(self.BACKOFF_DAYS):
             return int(self.BACKOFF_DAYS[self.attempt_count])
@@ -2141,6 +2169,10 @@ class PlaylistSong(models.Model):
         Song, on_delete=models.CASCADE, related_name="playlist_entries"
     )
     track_order: models.IntegerField = models.IntegerField()
+
+    if TYPE_CHECKING:
+        playlist_id: int
+        song_id: int
 
     class Meta(TypedModelMeta):
         app_label = "library_manager"

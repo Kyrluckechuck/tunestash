@@ -1,4 +1,3 @@
-# mypy: disable-error-code=attr-defined
 from typing import Any, List, Optional
 
 from asgiref.sync import sync_to_async

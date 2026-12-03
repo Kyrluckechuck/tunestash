@@ -1,5 +1,3 @@
-# mypy: disable-error-code=attr-defined
-# mypy: disable-error-code=no-any-return
 """Repair songs whose identifiers describe two different recordings.
 
 Corrections come from run-time lookups: the song's Spotify gid identifies the

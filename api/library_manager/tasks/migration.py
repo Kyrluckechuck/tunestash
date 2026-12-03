@@ -123,7 +123,7 @@ def _link_or_create_song(
 
         # An ISRC/name match on another album is the same recording on a
         # different release; this track's id belongs to this album only.
-        if matched_song and matched_song.album_id not in (  # type: ignore[attr-defined]
+        if matched_song and matched_song.album_id not in (
             None,
             album.id,
         ):

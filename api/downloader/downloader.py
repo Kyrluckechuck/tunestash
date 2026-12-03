@@ -97,35 +97,35 @@ class SpotifyPlaylistClient:
         `tracks.items[].track`. Both are normalized into one page exposed under
         both keys, so callers can read either without another migration.
         """
-        if not self.is_available():
+        oauth_client = self.spotipy_client
+        public_client = self.public_client
+        # public_client falls back to spotipy_client, so a missing OAuth client
+        # is the only way both can be unusable; checking both narrows the types.
+        if oauth_client is None or public_client is None:
             raise RuntimeError("No Spotify client available")
 
         playlist = None
-        used_client = None
+        used_client = public_client
 
         # Prefer OAuth client - it can access both public and private playlists
-        if self.public_client != self.spotipy_client:
+        if public_client != oauth_client:
             try:
-                playlist = self.spotipy_client.playlist(playlist_id)
-                used_client = self.spotipy_client
+                playlist = oauth_client.playlist(playlist_id)
+                used_client = oauth_client
             except Exception:
                 pass
 
         # Fall back to public client (unauthenticated users syncing public playlists)
         if playlist is None:
-            playlist = self.public_client.playlist(playlist_id)
-            used_client = self.public_client
+            playlist = public_client.playlist(playlist_id)
+            used_client = public_client
 
         if playlist is None:
             raise Exception(f"Failed to fetch playlist {playlist_id}")
 
         key = self._page_key(playlist)
-        if key is None and self.public_client != self.spotipy_client:
-            other = (
-                self.public_client
-                if used_client is self.spotipy_client
-                else self.spotipy_client
-            )
+        if key is None and public_client != oauth_client:
+            other = public_client if used_client is oauth_client else oauth_client
             try:
                 candidate = other.playlist(playlist_id)
                 if self._page_key(candidate) is not None:
@@ -169,13 +169,15 @@ class SpotifyPlaylistClient:
         This allows checking if a playlist has changed without fetching all tracks.
         Uses the fields parameter to minimize API response size.
         """
-        if not self.is_available():
+        oauth_client = self.spotipy_client
+        public_client = self.public_client
+        if oauth_client is None or public_client is None:
             return None
 
         # Prefer OAuth client - it can access both public AND private playlists
-        if self.public_client != self.spotipy_client:
+        if public_client != oauth_client:
             try:
-                result = self.spotipy_client.playlist(playlist_id, fields="snapshot_id")
+                result = oauth_client.playlist(playlist_id, fields="snapshot_id")
                 return result.get("snapshot_id")
             except SpotifyException as e:
                 if e.http_status == 401 and self._on_auth_error:
@@ -189,7 +191,7 @@ class SpotifyPlaylistClient:
                         # expired token.
                         self.spotipy_client = new_client
                         try:
-                            result = self.spotipy_client.playlist(
+                            result = new_client.playlist(
                                 playlist_id, fields="snapshot_id"
                             )
                             return result.get("snapshot_id")
@@ -210,7 +212,7 @@ class SpotifyPlaylistClient:
 
         # Fall back to public client
         try:
-            result = self.public_client.playlist(playlist_id, fields="snapshot_id")
+            result = public_client.playlist(playlist_id, fields="snapshot_id")
             return result.get("snapshot_id")
         except Exception:
             pass

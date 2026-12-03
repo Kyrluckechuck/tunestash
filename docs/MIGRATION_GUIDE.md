@@ -425,7 +425,7 @@ git checkout <previous_working_commit_hash>
 - **Reliability**: PostgreSQL replaces SQLite for production-grade reliability
 - **Monitoring**: Full task visibility through Django admin
 - **Development**: One-command setup with `make dev-container`
-- **Type Safety**: Complete TypeScript + MyPy coverage  
+- **Type Safety**: Complete TypeScript + ty coverage
 - **Performance**: Optimized task processing with Celery
 - **Scalability**: Production-ready architecture
 - **Documentation**: Comprehensive contributor guides

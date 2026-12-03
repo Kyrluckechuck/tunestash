@@ -699,7 +699,9 @@ class YouTubeMusicProvider(DownloadProvider):
                 timeout=YTDLP_TOTAL_TIMEOUT,
             )
             # The probe child reports a format count, not the format list.
-            format_count = int(info.get("formats") or 0) if info else 0
+            format_count = (
+                int(info.get("formats") or 0) if isinstance(info, dict) else 0
+            )
             if format_count:
                 return True, f"Resolved {format_count} formats for probe video"
             return False, "Probe returned no playable formats"

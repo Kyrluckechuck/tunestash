@@ -138,7 +138,7 @@ def _real_429_session(retry_after="9", reason="QUOTA_EXCEEDED"):
         % reason.encode()
     )
     session = _no_retry_session()
-    session.request = MagicMock(return_value=response)  # type: ignore[method-assign]
+    session.request = MagicMock(return_value=response)
     return session
 
 
@@ -180,7 +180,7 @@ def test_resolver_real_503_is_one_transport_attempt(fake_gate):
     response.status_code = 503
     response._content = b"{}"
     session = _no_retry_session()
-    session.request = MagicMock(return_value=response)  # type: ignore[method-assign]
+    session.request = MagicMock(return_value=response)
     sp = spotipy.Spotify(auth="tok", requests_session=session)
     with patch("src.queuetip.resolution.spotify._build_client", return_value=sp):
         with pytest.raises(PlaylistNotFoundError, match="503"):

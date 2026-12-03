@@ -69,7 +69,7 @@ packages (`downloader`, `celery_app`) differently from CI.
 Python standards:
 - Black, 88 character line length
 - isort imports
-- mypy strict type checks where configured
+- ty type checks (`make lint-api`), configured in `pyproject.toml` under `[tool.ty]`
 - flake8, bandit, pylint
 
 Frontend standards:

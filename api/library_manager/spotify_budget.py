@@ -14,7 +14,7 @@ from __future__ import annotations
 import time
 from collections import deque
 from contextlib import contextmanager
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Generator, Optional
 
 from downloader.spotify_gate import Priority, SpotifyGateError, set_priority
 
@@ -88,7 +88,7 @@ class SpotifyBudget:
         self._calls.append(self._clock())
 
     @contextmanager
-    def bulk_spotify(self) -> Iterator[None]:
+    def bulk_spotify(self) -> Generator[None]:
         """Mark the enclosed provider request as low-priority bulk work.
 
         A gate deferral becomes :class:`BulkStopped` so it escapes the

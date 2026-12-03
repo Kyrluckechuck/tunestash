@@ -96,8 +96,8 @@ def _run(lookups: _Lookups, *args: str) -> str:
         patch.object(cmd.os, "fsync") as fsync,
     ):
         call_command("backfill_artist_credits", *args, "--sleep", "0.5", stdout=out)
-    _run.sleep = sleep  # type: ignore[attr-defined]
-    _run.fsync = fsync  # type: ignore[attr-defined]
+    _run.sleep = sleep
+    _run.fsync = fsync
     return out.getvalue()
 
 
@@ -307,7 +307,7 @@ class TestBatchingAndResume:
         _run(lookups, "--cache-file", str(cache))
 
         assert len(lookups.calls) == 3
-        assert _run.sleep.call_count == 2  # type: ignore[attr-defined]
+        assert _run.sleep.call_count == 2
         assert stat.S_IMODE(os.stat(cache).st_mode) == 0o600
 
         _run(lookups, "--cache-file", str(cache))

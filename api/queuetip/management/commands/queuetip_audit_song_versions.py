@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from typing import Any
 
 from django.core.management.base import BaseCommand
 from django.db.models import Case, Count, IntegerField, Max, Q, QuerySet, Value, When
@@ -104,7 +105,7 @@ class Command(BaseCommand):
             )
             return
 
-        shown_groups: list[dict[str, object]] = []
+        shown_groups: list[dict[str, Any]] = []
         category_counts = {name: 0 for name in _CATEGORY_CHOICES}
         downloaded_group_count = 0
         matching_filter_count = 0
@@ -165,7 +166,7 @@ class Command(BaseCommand):
                     f"album={album!r} downloaded={s.downloaded} path={path!r}"
                 )
 
-    def _suspicious_groups(self, qs: QuerySet[Song]) -> QuerySet[dict[str, object]]:
+    def _suspicious_groups(self, qs: QuerySet[Song]) -> QuerySet[Any]:
         return (
             qs.values("primary_artist_id", "isrc")
             .annotate(
@@ -195,9 +196,7 @@ class Command(BaseCommand):
             .order_by("primary_artist_id", "isrc")
         )
 
-    def _songs_for_group(
-        self, qs: QuerySet[Song], group: dict[str, object]
-    ) -> list[Song]:
+    def _songs_for_group(self, qs: QuerySet[Song], group: dict[str, Any]) -> list[Song]:
         return list(
             qs.filter(
                 primary_artist_id=group["primary_artist_id"],

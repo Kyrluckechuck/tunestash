@@ -219,7 +219,7 @@ def detect_album_name_change(
 
     # Superset logic: don't create album entry if artist has pending change
     if skip_if_artist_pending and album.artist:
-        if has_pending_artist_change(album.artist.id):  # type: ignore[attr-defined]
+        if has_pending_artist_change(album.artist.id):
             logger.debug(
                 f"Skipping album name change detection for '{album.name}' - "
                 f"artist has pending change"
@@ -264,14 +264,14 @@ def detect_song_name_change(
 
     # Superset logic: don't create song entry if artist or album has pending change
     if skip_if_parent_pending:
-        if has_pending_artist_change(song.primary_artist.id):  # type: ignore[attr-defined]
+        if has_pending_artist_change(song.primary_artist.id):
             logger.debug(
                 f"Skipping song name change detection for '{song.name}' - "
                 f"artist has pending change"
             )
             return False
 
-        if song.album and has_pending_album_change(song.album.id):  # type: ignore[attr-defined]
+        if song.album and has_pending_album_change(song.album.id):
             logger.debug(
                 f"Skipping song name change detection for '{song.name}' - "
                 f"album has pending change"

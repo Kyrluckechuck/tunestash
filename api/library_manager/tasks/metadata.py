@@ -11,7 +11,7 @@ import shutil
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, List, cast
+from typing import Any, List, Protocol, cast
 
 from django.conf import settings
 from django.db import transaction
@@ -56,7 +56,19 @@ def _sanitize_filename(name: str) -> str:
     return sanitize_component(name)
 
 
-def _metadata_destination(song: Song, current_path: Path) -> Path:
+class MetadataDestinationSource(Protocol):
+    """The ``Song`` attributes that determine a song's canonical path.
+
+    Lets callers plan a path for hypothetical names without mutating or copying
+    a Django model instance.
+    """
+
+    primary_artist: Artist | None
+    album: Album | None
+    name: str
+
+
+def _metadata_destination(song: MetadataDestinationSource, current_path: Path) -> Path:
     """Return the canonical path for a song's current model names.
 
     Raises:
@@ -64,14 +76,10 @@ def _metadata_destination(song: Song, current_path: Path) -> Path:
             configured output root (for example via ``..`` or a symlink).
     """
     output_root = Path(getattr(settings, "OUTPUT_PATH", "/mnt/music_spotify"))
-    artist_name = (
-        cast(Artist, song.primary_artist).name
-        if song.primary_artist is not None
-        else "Unknown Artist"
-    )
-    album_name = (
-        cast(Album, song.album).name if song.album is not None else "Unknown Album"
-    )
+    artist = song.primary_artist
+    album = song.album
+    artist_name = artist.name if artist is not None else "Unknown Artist"
+    album_name = album.name if album is not None else "Unknown Album"
     extension = current_path.suffix.lstrip(".") or "m4a"
     # Sanitize the semantic directory components once (AC/DC -> AC-DC), using
     # the 100-character component limit. The composed filename keeps the
@@ -471,9 +479,8 @@ def _cleanup_migration_original(  # noqa: PLR0913, PLR0911  pylint: disable=too-
 
 def _record_migrated_path(song: Song, destination: Path) -> None:
     """Point ``song`` at ``destination`` using compare-and-swap."""
-    # Filter by the relation object rather than the Django-generated
-    # ``file_path_ref_id`` attname, which mypy cannot see on the generic
-    # ForeignKey annotation. This is the same SQL predicate and is type-safe.
+    # Filter by the relation object rather than the ``file_path_ref_id``
+    # attname; it is the same SQL predicate.
     old_ref = song.file_path_ref
     file_path, _ = FilePath.objects.get_or_create(path=str(destination))
     updated = Song.objects.filter(

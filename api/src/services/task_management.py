@@ -13,6 +13,8 @@ from asgiref.sync import sync_to_async
 from celery_app import app as celery_app
 from django_celery_results.models import TaskResult
 
+from ..graphql_types.models import MutationResult
+
 logger = logging.getLogger(__name__)
 
 
@@ -110,14 +112,6 @@ def _extract_entity_id(
         return args[0]
 
     return None
-
-
-class MutationResult:
-    """Simple result object for mutations."""
-
-    def __init__(self, success: bool, message: str):
-        self.success = success
-        self.message = message
 
 
 def _revoke_task(task_id: str) -> None:

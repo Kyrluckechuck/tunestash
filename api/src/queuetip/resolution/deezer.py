@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 import deezer
+import deezer.exceptions
 import httpx
 
 from src.providers.deezer import DeezerMetadataProvider

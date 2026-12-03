@@ -20,10 +20,9 @@ via the per-album UI toggle if you want to retry a specific album later.
 """
 
 from collections import defaultdict
-from typing import Iterable
 
 from django.core.management.base import BaseCommand
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 
 from library_manager.models import Album, Song
 
@@ -160,7 +159,7 @@ class Command(BaseCommand):
             self.style.SUCCESS(f"Set wanted=False on {updated} album(s).")
         )
 
-    def _find_isrc_redundant(self, backlog: Iterable[Album]) -> set[int]:
+    def _find_isrc_redundant(self, backlog: QuerySet[Album]) -> set[int]:
         """Find backlog albums where every ISRC has a downloaded twin elsewhere
         by the same artist."""
         # Build artist_id → set((isrc, album_id)) for downloaded songs

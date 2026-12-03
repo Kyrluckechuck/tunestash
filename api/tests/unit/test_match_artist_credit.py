@@ -28,7 +28,7 @@ def _score(result_credit: str, **kwargs: object) -> float:
         result_credit,
         search_duration_s=200.0,
         result_duration_s=200.4,
-        **kwargs,  # type: ignore[arg-type]
+        **kwargs,
     )
 
 

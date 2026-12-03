@@ -147,7 +147,7 @@ class Command(BaseCommand):
         self.stdout.write(f"Deleted {deleted} retained migration original(s)")
 
 
-def _resolve(path: str) -> Path:
+def _resolve(path: str | Path) -> Path:
     try:
         return Path(path).resolve()
     except OSError:

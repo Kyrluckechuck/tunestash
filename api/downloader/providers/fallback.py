@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from downloader.filesystem_safety import (
     UnsafePathError,
@@ -496,7 +496,9 @@ class DownloadProviderChain:
         provider_name = provider.name
 
         # Step 1: Search for the track
-        search_kwargs: dict[str, object] = {
+        # Optional kwargs are only passed when set, so the mapping is built
+        # dynamically and cannot be checked against search_track's signature.
+        search_kwargs: dict[str, Any] = {
             "title": track_metadata.title,
             "artist": track_metadata.artist,
             "album": track_metadata.album,

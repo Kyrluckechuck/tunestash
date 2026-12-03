@@ -96,11 +96,11 @@ start() { local n=$1; shift; ( "$@" ) >".lint-tmp/$n.log" 2>&1 & pid[$n]=$!; }
 start flake8 bash -c 'cd api && python -m flake8'
 start black bash -c 'cd api && python -m black --check --diff .'
 start isort bash -c 'cd api && python -m isort --check-only --diff .'
-start mypy bash -c 'cd api && python -m mypy src/ --config-file ../pyproject.toml'
+start ty python -m ty check
 start bandit bash -c 'cd api && python -m bandit -q -r src/ library_manager/ -f json -o ../reports/bandit-report.json'
 start pylint bash -c 'cd api && python -m pylint src/ library_manager/ --rcfile ../pyproject.toml'
 fail=0
-for n in flake8 black isort mypy bandit pylint; do
+for n in flake8 black isort ty bandit pylint; do
     wait "${pid[$n]}"; rc=$?
     if [ "$n" = bandit ] || [ $rc -eq 0 ]; then
         echo "lint:$n ok"
@@ -136,7 +136,7 @@ step() { # name logfile -- command...
     fi
 }
 
-echo "Running backend lint (flake8, black, isort, mypy, bandit, pylint)..."
+echo "Running backend lint (flake8, black, isort, ty, bandit, pylint)..."
 step "backend lint" "$LOG_DIR/lint.log" dc env -u PYTHONPATH bash -c "$LINT" _ "$REMOTE_DIR"
 grep -E '^lint:' "$LOG_DIR/lint.log" | sed 's/^/  /'
 

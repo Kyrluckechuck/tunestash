@@ -1,4 +1,3 @@
-# mypy: disable-error-code=no-any-return
 """Catalog search service using Deezer for artist/album/track discovery."""
 
 from dataclasses import dataclass

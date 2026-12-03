@@ -327,7 +327,7 @@ def _resolve_album_to_deezer(album: Album) -> Optional[int]:
     """
     from src.providers.deezer import DeezerMetadataProvider
 
-    artist_name = album.artist.name if album.artist else ""  # type: ignore[attr-defined]
+    artist_name = album.artist.name if album.artist else ""
     if not artist_name or not album.name:
         return None
 
@@ -372,8 +372,8 @@ def _resolve_and_assign_deezer_id(album: Album) -> bool:
 
     existing = Album.objects.filter(deezer_id=deezer_id).first()
     if existing:
-        src_aid = album.artist_id  # type: ignore[attr-defined]
-        tgt_aid = existing.artist_id  # type: ignore[attr-defined]
+        src_aid = album.artist_id
+        tgt_aid = existing.artist_id
         if src_aid != tgt_aid:
             logger.warning(
                 "Resolved deezer_id %d for album '%s' (artist_id=%s) but "
@@ -682,8 +682,8 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
         if new_deezer_id and new_deezer_id != old_deezer_id:
             existing = Album.objects.filter(deezer_id=new_deezer_id).first()
             if existing:
-                src_aid = album.artist_id  # type: ignore[attr-defined]
-                tgt_aid = existing.artist_id  # type: ignore[attr-defined]
+                src_aid = album.artist_id
+                tgt_aid = existing.artist_id
                 if src_aid != tgt_aid:
                     logger.warning(
                         "Re-resolved deezer_id %d for '%s' "
@@ -722,7 +722,7 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
         f"Found {len(deezer_tracks)} tracks, creating song records",
     )
 
-    album_artist_name = album.artist.name  # type: ignore[attr-defined]
+    album_artist_name = album.artist.name
 
     album_data = provider.get_album(album.deezer_id)
     cover_url = album_data.image_url if album_data else None
@@ -995,7 +995,7 @@ def _handle_deezer_playlist_download(
     # Call sync_deezer_playlist via .delay() to get proper Celery context
     from .playlist import sync_deezer_playlist
 
-    sync_deezer_playlist.delay(playlist.id, task_id=task_id)  # type: ignore[attr-defined]
+    sync_deezer_playlist.delay(playlist.id, task_id=task_id)
 
 
 def _spotify_credits(track_data: dict) -> list[ArtistCredit]:

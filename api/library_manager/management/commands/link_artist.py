@@ -8,7 +8,7 @@ API validation.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Protocol, cast
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Count, Q
@@ -16,6 +16,16 @@ from django.db.models import Count, Q
 from library_manager.artist_aliases import DEEZER, find_artist
 from library_manager.models import Album, Artist, Song
 from library_manager.tasks.core import normalize_name
+
+
+class _UnlinkedArtistRow(Protocol):
+    """Artist row carrying the aggregates added by ``.annotate()`` below."""
+
+    id: int
+    name: str
+    tracking_tier: int
+    dl_count: int
+    album_count: int
 
 
 class Command(BaseCommand):
@@ -68,7 +78,7 @@ class Command(BaseCommand):
             .order_by("-dl_count")[:limit]
         )
 
-        rows = list(artists)
+        rows = cast("list[_UnlinkedArtistRow]", list(artists))
         if not rows:
             self.stdout.write("No unlinked artists with downloaded songs.")
             return

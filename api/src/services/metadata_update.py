@@ -3,12 +3,8 @@
 Provides functionality for querying, applying, and dismissing pending
 metadata updates. Uses Deezer as the primary provider with Spotify fallback
 for entities that only have a Spotify GID.
-
-Note: Strawberry runtime-decorated types trigger attr-defined false-positives in MyPy
-when instantiated. We disable that check for this module to avoid noisy errors.
 """
 
-# mypy: disable-error-code=attr-defined
 import logging
 from typing import List, Optional, Tuple
 
@@ -74,7 +70,9 @@ class MetadataUpdateService:
 
         try:
             entity = model_class.objects.get(id=object_id)
-            return str(entity.name)
+            # Artist, Album and Song all carry ``name``; the content type
+            # resolves to a generic Model so the attribute is read dynamically.
+            return str(getattr(entity, "name"))
         except model_class.DoesNotExist:
             return f"Deleted #{object_id}"
 
@@ -107,11 +105,9 @@ class MetadataUpdateService:
         """Convert Django model to GraphQL type."""
         return MetadataUpdate(
             id=update.id,
-            entity_type=self._get_entity_type(update.content_type),  # type: ignore[arg-type]
+            entity_type=self._get_entity_type(update.content_type),
             entity_id=update.object_id,
-            entity_name=self._get_entity_name(
-                update.content_type, update.object_id  # type: ignore[arg-type]
-            ),
+            entity_name=self._get_entity_name(update.content_type, update.object_id),
             field_name=update.field_name,
             old_value=update.old_value,
             new_value=update.new_value,
@@ -119,7 +115,7 @@ class MetadataUpdateService:
             detected_at=update.detected_at,
             resolved_at=update.resolved_at,
             affected_songs_count=self._count_affected_songs(
-                update.content_type, update.object_id  # type: ignore[arg-type]
+                update.content_type, update.object_id
             ),
         )
 
@@ -189,7 +185,7 @@ class MetadataUpdateService:
             total_affected = 0
             for u in pending_queryset:
                 total_affected += self._count_affected_songs(
-                    u.content_type, u.object_id  # type: ignore[arg-type]
+                    u.content_type, u.object_id
                 )
 
             summary = MetadataUpdateSummary(

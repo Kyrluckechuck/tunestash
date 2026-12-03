@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Protocol, Type, TypeVar, Union, cast, runtime_checkable
+from typing import Any, Protocol, Type, TypeVar, Union, runtime_checkable
 
 T = TypeVar("T")
 
@@ -20,11 +20,10 @@ SupportsId = Union[SupportsIdInt, SupportsIdStr]
 
 def build_gql(cls: Type[T], **kwargs: Any) -> T:
     """
-    Construct a Strawberry GraphQL type in a mypy-friendly way.
+    Construct a Strawberry GraphQL type from dynamically built keyword arguments.
 
-    Many frameworks decorate classes and mypy struggles to infer their
-    constructor signatures. This helper wraps the call and casts the
-    result to the intended type, centralizing the workaround in one
-    place rather than sprinkling per-call ignores.
+    Strawberry types are checked against their dataclass-style constructors, so
+    callers that assemble ``kwargs`` at runtime go through this helper to keep
+    that deliberate loss of checking in one place.
     """
-    return cast(T, cls(**kwargs))  # type: ignore[redundant-cast]
+    return cls(**kwargs)

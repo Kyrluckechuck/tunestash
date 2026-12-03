@@ -238,13 +238,13 @@ lint-api:
 	PID_BLACK=$$!; \
 	(cd api && python -m isort --check-only --diff .) > .lint-tmp/isort.log 2>&1 & \
 	PID_ISORT=$$!; \
-	(cd api && python -m mypy src/ --config-file ../pyproject.toml) > .lint-tmp/mypy.log 2>&1 & \
-	PID_MYPY=$$!; \
+	(python -m ty check) > .lint-tmp/ty.log 2>&1 & \
+	PID_TY=$$!; \
 	(mkdir -p reports && cd api && python -m bandit $$BANDIT_QUIET -r src/ library_manager/ -f json -o ../reports/bandit-report.json) > .lint-tmp/bandit.log 2>&1 & \
 	PID_BANDIT=$$!; \
 	(cd api && python -m pylint src/ library_manager/ --rcfile ../pyproject.toml) > .lint-tmp/pylint.log 2>&1 & \
 	PID_PYLINT=$$!; \
-	printf "$$PID_FLAKE8:flake8:0\n$$PID_BLACK:black:0\n$$PID_ISORT:isort:0\n$$PID_MYPY:mypy:0\n$$PID_BANDIT:bandit:1\n$$PID_PYLINT:pylint:0\n" > .lint-tmp/pids; \
+	printf "$$PID_FLAKE8:flake8:0\n$$PID_BLACK:black:0\n$$PID_ISORT:isort:0\n$$PID_TY:ty:0\n$$PID_BANDIT:bandit:1\n$$PID_PYLINT:pylint:0\n" > .lint-tmp/pids; \
 	TOTAL=6; COMPLETED=0; FAIL=0; SPIN=0; \
 	if [ -n "$$PLAIN" ]; then \
 		echo "Waiting for $$TOTAL linters..."; \
@@ -306,8 +306,8 @@ lint-api-black:
 lint-api-isort:
 	cd api && python -m isort --check-only --diff .
 
-lint-api-mypy:
-	cd api && python -m mypy src/ --config-file ../pyproject.toml
+lint-api-ty:
+	python -m ty check
 
 lint-api-bandit:
 	mkdir -p reports
@@ -334,15 +334,15 @@ lint-all:
 	PID_BLACK=$$!; \
 	(cd api && python -m isort --check-only --diff .) > .lint-tmp/isort.log 2>&1 & \
 	PID_ISORT=$$!; \
-	(cd api && python -m mypy src/ --config-file ../pyproject.toml) > .lint-tmp/mypy.log 2>&1 & \
-	PID_MYPY=$$!; \
+	(python -m ty check) > .lint-tmp/ty.log 2>&1 & \
+	PID_TY=$$!; \
 	(mkdir -p reports && cd api && python -m bandit $$BANDIT_QUIET -r src/ library_manager/ -f json -o ../reports/bandit-report.json) > .lint-tmp/bandit.log 2>&1 & \
 	PID_BANDIT=$$!; \
 	(cd api && python -m pylint src/ library_manager/ --rcfile ../pyproject.toml) > .lint-tmp/pylint.log 2>&1 & \
 	PID_PYLINT=$$!; \
 	(cd frontend && yarn lint) > .lint-tmp/frontend.log 2>&1 & \
 	PID_FRONTEND=$$!; \
-	printf "$$PID_FLAKE8:flake8:0\n$$PID_BLACK:black:0\n$$PID_ISORT:isort:0\n$$PID_MYPY:mypy:0\n$$PID_BANDIT:bandit:1\n$$PID_PYLINT:pylint:0\n$$PID_FRONTEND:frontend:0\n" > .lint-tmp/pids; \
+	printf "$$PID_FLAKE8:flake8:0\n$$PID_BLACK:black:0\n$$PID_ISORT:isort:0\n$$PID_TY:ty:0\n$$PID_BANDIT:bandit:1\n$$PID_PYLINT:pylint:0\n$$PID_FRONTEND:frontend:0\n" > .lint-tmp/pids; \
 	TOTAL=7; COMPLETED=0; FAIL=0; SPIN=0; \
 	if [ -n "$$PLAIN" ]; then \
 		echo "Waiting for $$TOTAL linters..."; \

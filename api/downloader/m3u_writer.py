@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from downloader.filesystem_safety import (
     UnsafePathError,
@@ -21,6 +21,9 @@ from downloader.filesystem_safety import (
     sanitize_component,
     secure_write,
 )
+
+if TYPE_CHECKING:
+    from library_manager.models import Song
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +139,7 @@ def _safe_song_path(path: Path, output_base_dir: Path) -> Optional[Path]:
     return None
 
 
-def _resolve_song_file_path(song: "Song", output_base_dir: Path) -> Optional[Path]:  # type: ignore[name-defined]  # noqa: F821, E501
+def _resolve_song_file_path(song: Song, output_base_dir: Path) -> Optional[Path]:
     """Resolve a song to a downloaded file path with cross-release fallback.
 
     Resolution chain:

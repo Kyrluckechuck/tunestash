@@ -1,5 +1,3 @@
-# mypy: disable-error-code=attr-defined
-# mypy: disable-error-code=arg-type
 """Repair Artist.deezer_id values whose Deezer page is empty or gone.
 
 An artist row can carry a stale Deezer id (a deleted or duplicate page) while the
@@ -60,7 +58,8 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.management.base import BaseCommand, CommandError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, OperationalError, connection, transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, Model, OuterRef, Q
+from django.db.models.fields.reverse_related import ForeignObjectRel
 
 from library_manager.artist_aliases import (
     DEEZER,
@@ -187,6 +186,19 @@ class CreditsFlags:
     incoming_by_name: dict[str, set[int]] = field(default_factory=dict)
     skipped_by_artist: dict[int, set[int]] = field(default_factory=dict)
     skipped_by_name: dict[str, set[int]] = field(default_factory=dict)
+
+
+def _related_model(rel: ForeignObjectRel) -> type[Model]:
+    """The model class on the referencing side of a reverse relation.
+
+    Django types ``related_model`` as possibly the ``"self"`` sentinel, which
+    only appears on relations that are not yet resolved; by the time commands
+    run every relation is bound to a class.
+    """
+    model = rel.related_model
+    if isinstance(model, str):
+        raise TypeError(f"Unresolved related model for {rel.name}: {model!r}")
+    return model
 
 
 def _is_int(value: Any) -> bool:
@@ -877,8 +889,10 @@ class Command(BaseCommand):
         return plan
 
     def _attach_evidence(self, plan: ArtistPlan, components: list[Component]) -> None:
+        if plan.new_deezer_id is None:
+            raise ValueError(f"artist {plan.artist_id} has no replacement Deezer id")
         matched, _ = evaluate_evidence(
-            components, plan.evidence_tracks, int(plan.new_deezer_id)
+            components, plan.evidence_tracks, plan.new_deezer_id
         )
         song_ids = sorted({s for n in matched for s in components[n].song_ids})
         plan.evidence_song_ids = song_ids
@@ -992,8 +1006,10 @@ class Command(BaseCommand):
         )
         if linked_now != {s["id"] for s in plan.graph_songs}:
             return False
+        if plan.new_deezer_id is None:
+            return False
         components = build_components(self._rows_for_components(songs))
-        return evidence_holds(components, plan.evidence_tracks, int(plan.new_deezer_id))
+        return evidence_holds(components, plan.evidence_tracks, plan.new_deezer_id)
 
     @staticmethod
     def _write_and_sync(handle: Any, record: dict[str, Any]) -> None:
@@ -1622,14 +1638,13 @@ class Command(BaseCommand):
         """Every non-contributor reference to the holder (FK, M2M, generic, soft)."""
         refs: dict[str, int] = {}
         for rel in Artist._meta.related_objects:
-            if rel.related_model is ContributingArtist:
+            model = _related_model(rel)
+            if model is ContributingArtist:
                 continue
             # pylint: disable-next=protected-access
-            count = rel.related_model._default_manager.filter(
-                **{rel.field.name: holder_id}
-            ).count()
+            count = model._default_manager.filter(**{rel.field.name: holder_id}).count()
             if count:
-                refs[f"{rel.related_model.__name__}.{rel.field.name}"] = count
+                refs[f"{model.__name__}.{rel.field.name}"] = count
         generic = PendingMetadataUpdate.objects.filter(
             content_type=ContentType.objects.get_for_model(Artist),
             object_id=holder_id,
@@ -1890,14 +1905,13 @@ class Command(BaseCommand):
     def _rollback_references(artist_id: int) -> dict[str, list[int]]:
         refs = {}
         for rel in Artist._meta.related_objects:
-            if rel.related_model in (ContributingArtist, ArtistIdAlias):
+            model = _related_model(rel)
+            if model in (ContributingArtist, ArtistIdAlias):
                 continue
-            refs[f"{rel.related_model.__name__}.{rel.field.name}"] = sorted(
-                rel.related_model._default_manager.filter(  # pylint: disable=protected-access
+            refs[f"{model.__name__}.{rel.field.name}"] = sorted(
+                model._default_manager.filter(  # pylint: disable=protected-access
                     **{rel.field.name: artist_id}
-                ).values_list(
-                    "pk", flat=True
-                )
+                ).values_list("pk", flat=True)
             )
         refs["generic"] = sorted(
             PendingMetadataUpdate.objects.filter(

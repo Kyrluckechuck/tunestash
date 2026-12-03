@@ -283,6 +283,7 @@ class _FakeProvider(DownloadProvider):
         album=None,
         isrc=None,
         duration_ms=None,
+        search_alternate_isrcs=None,
         excluded_track_ids=None,
     ):
         self.search_calls.append(set(excluded_track_ids or ()))

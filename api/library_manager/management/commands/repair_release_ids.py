@@ -1,5 +1,3 @@
-# mypy: disable-error-code=attr-defined
-# mypy: disable-error-code=arg-type
 """Repair Song.deezer_id values that point at another release of the recording.
 
 Songs are per album, so each release of one recording has its own Deezer track
@@ -538,7 +536,11 @@ class Command(BaseCommand):
             plan.status = SKIP_AMBIGUOUS
             plan.candidate_ids = list(selection.candidate_ids)
             return plan
-        if selection.status != SELECT_FOUND or selection.track is None:
+        if (
+            selection.status != SELECT_FOUND
+            or selection.track is None
+            or selection.track.deezer_id is None
+        ):
             on_album = {t.deezer_id for t in tracks}
             if song.deezer_id in on_album:
                 plan.status = SKIP_RECORDING_MISMATCH
@@ -551,7 +553,7 @@ class Command(BaseCommand):
                 plan.detail = f"no track with ISRC {song.isrc} on album {target}"
             return plan
 
-        new_id = int(selection.track.deezer_id)
+        new_id = selection.track.deezer_id
         plan.new_deezer_id = new_id
         if new_id == song.deezer_id and plan.new_album_deezer_id is None:
             plan.status = ALREADY_CORRECT

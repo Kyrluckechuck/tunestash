@@ -68,11 +68,7 @@ def _try_resolve_to_deezer(song: Song) -> None:
             logger.debug("ISRC lookup failed for song %s: %s", song.id, e)
 
     # Fall back to name search
-    artist_name = (
-        song.primary_artist.name  # type: ignore[attr-defined]
-        if song.primary_artist
-        else ""
-    )
+    artist_name = song.primary_artist.name if song.primary_artist else ""
     if artist_name and song.name:
         try:
             results = provider.search_tracks(f"{artist_name} {song.name}", limit=5)
@@ -107,8 +103,8 @@ def _try_resolve_to_deezer(song: Song) -> None:
 
 def _build_track_metadata(song: Song) -> TrackMetadata:
     """Build TrackMetadata for a song, enriching from Deezer when available."""
-    artist_name = song.primary_artist.name  # type: ignore[attr-defined]
-    album_name = song.album.name if song.album else ""  # type: ignore[attr-defined]
+    artist_name = song.primary_artist.name
+    album_name = song.album.name if song.album else ""
     album_deezer_id = getattr(song.album, "deezer_id", None) if song.album else None
     duration_ms = 0
     isrc = song.isrc
@@ -813,8 +809,8 @@ def backfill_song_album(
             for song in song_objs:
                 album_deezer_id = pair_map[song.id]
                 album = album_cache[album_deezer_id]
-                a_aid = album.artist_id  # type: ignore[union-attr]
-                s_aid = song.primary_artist_id  # type: ignore[attr-defined]
+                a_aid = album.artist_id if album is not None else None
+                s_aid = song.primary_artist_id
                 if a_aid != s_aid:
                     skipped_wrong_artist += 1
                     continue
@@ -1059,9 +1055,7 @@ def backfill_album_tracks(
 
             album_songs_added = 0
             for track in deezer_tracks:
-                result = _link_or_create_song(
-                    track, album.artist, album  # type: ignore[arg-type]
-                )
+                result = _link_or_create_song(track, album.artist, album)
                 if result in ("linked", "created"):
                     album_songs_added += 1
 
@@ -1378,8 +1372,8 @@ def repair_misassigned_songs(
         album_deezer_cache: dict[tuple[int, int], Optional[Album]] = {}
 
         for idx, song in enumerate(misassigned):
-            wrong_album: Album = song.album  # type: ignore[assignment]
-            correct_artist_id: int = song.primary_artist_id  # type: ignore[attr-defined]
+            wrong_album: Album = song.album
+            correct_artist_id: int = song.primary_artist_id
 
             # Strategy 1: Same-name album by the correct artist
             name_key: tuple[int, str] = (correct_artist_id, wrong_album.name)
@@ -1657,7 +1651,7 @@ def backfill_lyrics_status(self: Any, batch_size: int = 500) -> None:
         for idx, song in enumerate(songs):
             if not song.file_path_ref:
                 continue
-            audio_path = Path(song.file_path_ref.path)  # type: ignore[attr-defined]
+            audio_path = Path(song.file_path_ref.path)
             existing_lrc = find_existing_lrc(audio_path)
 
             # Rename misnamed .lrc to match the audio file so media players find it

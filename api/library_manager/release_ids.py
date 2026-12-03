@@ -1,4 +1,3 @@
-# mypy: disable-error-code=attr-defined
 """Per-release Deezer track ids.
 
 TuneStash stores one ``Song`` per album, so the same recording (same ISRC) has a
@@ -72,7 +71,8 @@ def select_release_track(
         if len(narrowed) == 1:
             return Selection(SELECT_FOUND, narrowed[0])
     return Selection(
-        SELECT_AMBIGUOUS, candidate_ids=tuple(int(t.deezer_id) for t in candidates)  # type: ignore[arg-type]
+        SELECT_AMBIGUOUS,
+        candidate_ids=tuple(t.deezer_id for t in candidates if t.deezer_id is not None),
     )
 
 
@@ -294,4 +294,4 @@ def resolve_release_deezer_id(song: Song, provider: Any = None) -> Optional[int]
     selection = select_release_track(song, tracks)
     if selection.track is None:
         return None
-    return int(selection.track.deezer_id)  # type: ignore[arg-type]
+    return selection.track.deezer_id
