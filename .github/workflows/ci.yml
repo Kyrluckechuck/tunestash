@@ -104,6 +104,10 @@ jobs:
         working-directory: frontend
         run: yarn lint
 
+      - name: GraphQL generated types up to date
+        working-directory: frontend
+        run: yarn check-graphql
+
       - name: Tests (frontend)
         working-directory: frontend
         run: yarn test:run

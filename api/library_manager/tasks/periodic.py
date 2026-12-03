@@ -85,6 +85,11 @@ def backfill_album_metadata(limit: int = _MAX_METADATA_BACKFILL_PER_RUN) -> int:
                 if update_fields:
                     album.save(update_fields=update_fields)
                     updated_count += 1
+        except DeezerRateLimited:
+            # Every remaining album would hit the same limit; the next run
+            # picks them up.
+            logger.warning("Deezer rate limited album metadata backfill; stopping")
+            break
         except Exception as e:
             logger.warning(
                 f"Failed to backfill metadata for album {album.name} "

@@ -92,6 +92,9 @@ _MINOR_MARKERS = {
 }
 
 _FEAT_RE = re.compile(r"^(feat\.?|ft\.?|featuring)\s+", re.IGNORECASE)
+# An unbracketed trailing credit ("Song feat. X"). Only the dotted forms and
+# "featuring" qualify: a bare "feat" is an ordinary word ("A Feat Of Strength").
+_TRAILING_FEAT_RE = re.compile(r"\s+(?:feat\.|ft\.|featuring)\s+\S.*$", re.IGNORECASE)
 
 # Artist credits use many separators across providers: commas and ampersands
 # in metadata, bullets from YouTube Music, "feat"/"ft" in titles. Split on all
@@ -622,6 +625,24 @@ def _titles_have_identity_evidence(source: str, result: str, similarity: float) 
         or result_words <= source_words
         or len(shared) * 2 > min(len(source_words), len(result_words))
     )
+
+
+def titles_match_exactly(source_title: str, result_title: str) -> bool:
+    """Return whether two titles are the same after dropping version tags.
+
+    Used where no duration or ISRC is available to corroborate a fuzzy title
+    match. Version conflicts are still penalized separately by the scorer.
+    """
+    normalized_source = _exact_title_key(source_title)
+    return bool(normalized_source) and normalized_source == _exact_title_key(
+        result_title
+    )
+
+
+def _exact_title_key(title: str) -> str:
+    core, _ = extract_title_tags(title)
+    unfeatured = _TRAILING_FEAT_RE.sub("", core).strip()
+    return normalize_for_matching(unfeatured or core)
 
 
 def score_track_match(

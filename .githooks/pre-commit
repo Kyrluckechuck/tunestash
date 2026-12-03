@@ -3,18 +3,24 @@
 # Incremental pre-commit hook for Tunestash (tracked in repo)
 echo "🔍 Running pre-commit checks (staged files only)..."
 
+# Many hosts (e.g. Debian/Ubuntu) ship python3 without a bare `python`.
+PY=$(command -v python3 || command -v python || true)
+if [ -z "$PY" ]; then
+    echo "❌ No python3/python on PATH; pre-commit checks need Python 3."
+    exit 1
+fi
+
 # Collect staged files
 STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR)
 
 # 1) Trailing newline enforcement (staged files only)
 echo "🔧 Ensuring trailing newlines on staged files..."
-python scripts/check-repo-newlines.py fix --staged >/dev/null 2>&1 || true
+"$PY" scripts/check-repo-newlines.py fix --staged >/dev/null 2>&1 || true
 # Re-stage only the files that were modified by the newline fixer
 if [ -n "$STAGED_FILES" ]; then
     echo "$STAGED_FILES" | xargs -r git add >/dev/null 2>&1
 fi
-python scripts/check-repo-newlines.py check --staged >/dev/null 2>&1
-if [ $? -ne 0 ]; then
+if ! "$PY" scripts/check-repo-newlines.py check --staged; then
     echo "❌ Newline check failed."
     exit 1
 fi
@@ -27,7 +33,7 @@ if [ -d "frontend" ]; then
     FE_PRETTIER_FILES=$(printf "%s\n" "$STAGED_FILES" | grep -E '^frontend/.*\.(ts|tsx|js|jsx|json|md|css|scss|html)$' | sed 's:^frontend/::' | tr '\n' ' ' || true)
 
     # Detect GraphQL generated types or query changes
-    FE_GQL_TYPES=$(printf "%s\n" "$STAGED_FILES" | grep -E '^frontend/src/types/generated/graphql\.ts$' || true)
+    FE_GQL_TYPES=$(printf "%s\n" "$STAGED_FILES" | grep -E '^frontend/src/types/generated/(graphql\.ts|schema\.graphql)$' || true)
     FE_GQL_QUERIES=$(printf "%s\n" "$STAGED_FILES" | grep -E '^frontend/src/queries/.*\.(ts|graphql)$' || true)
 
     if [ -n "$FE_TS_FILES" ] || [ -n "$FE_LINT_FILES" ] || [ -n "$FE_PRETTIER_FILES" ] || [ -n "$FE_GQL_TYPES" ] || [ -n "$FE_GQL_QUERIES" ]; then
@@ -42,8 +48,7 @@ if [ -d "frontend" ]; then
             # GraphQL generated types validation when queries/types changed
             if [ -n "$FE_GQL_TYPES" ] || [ -n "$FE_GQL_QUERIES" ]; then
                 echo "🔎 GraphQL generated types validation..."
-                # Use port 3000 (dev frontend) which proxies to API; port 5000 is internal-only in Docker
-                GRAPHQL_CODEGEN_ENDPOINT=http://localhost:3000/graphql yarn -s validate-schema >/dev/null 2>&1 || { echo "❌ GraphQL types validation failed."; exit 1; }
+                yarn -s check-graphql || { echo "❌ GraphQL types validation failed."; exit 1; }
             fi
             # TypeScript type check only if TS files changed
             if [ -n "$FE_TS_FILES" ]; then
@@ -100,7 +105,11 @@ if [ -d "api" ]; then
             # downloader) differently from CI and would rewrite imports into an
             # order CI rejects. Import order is checked by `make ci-check`.
             # shellcheck disable=SC2086
-            python -m black $PY_CHANGED >/dev/null 2>&1 || true
+            if ! "$PY" -m black --version >/dev/null 2>&1 || ! "$PY" -m flake8 --version >/dev/null 2>&1; then
+                echo "❌ black/flake8 not installed for $PY; install requirements-dev.txt or run make ci-check."
+                exit 1
+            fi
+            "$PY" -m black $PY_CHANGED >/dev/null 2>&1 || true
             # Re-stage only the auto-fixed Python files
             if [ -n "$PY_CHANGED" ]; then
                 # shellcheck disable=SC2086
@@ -108,7 +117,7 @@ if [ -d "api" ]; then
             fi
             echo "🔍 Running Python linting on changed files..."
             # shellcheck disable=SC2086
-            python -m flake8 $PY_CHANGED || {
+            "$PY" -m flake8 $PY_CHANGED || {
                 echo "❌ Python linting failed."; exit 1; }
         ) || exit 1
     fi

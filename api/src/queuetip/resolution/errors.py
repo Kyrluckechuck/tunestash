@@ -21,5 +21,9 @@ class EditorialPlaylistError(ResolutionError):
     """A Spotify editorial/algorithmic playlist — not readable via client credentials."""
 
 
+class ProviderUnavailableError(ResolutionError):
+    """A provider is rate limited or down; the same request can succeed later."""
+
+
 class AppleResolverError(ResolutionError):
     """The Apple Music scrape resolver failed (page/bundle/token structure changed)."""

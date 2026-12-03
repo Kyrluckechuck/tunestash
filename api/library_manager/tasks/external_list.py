@@ -8,6 +8,8 @@ from django.utils import timezone
 
 from celery_app import app as celery_app
 
+from src.providers.deezer_pacer import DeezerRateLimited
+
 from ..helpers import (
     enqueue_download_deezer_track,
     enqueue_download_track_by_spotify_gid,
@@ -286,7 +288,7 @@ def _song_for_deezer_track(deezer_id: int) -> tuple[Optional[Song], Optional[str
     track = provider.get_track(deezer_id)
     if track is None:
         return None, f"Deezer track {deezer_id} unavailable"
-    song = create_song_with_credits(track, provider=provider)
+    song = create_song_with_credits(track, provider=provider, defer_on_rate_limit=True)
     if song is None:
         return None, f"Deezer track {deezer_id}: artist identity unresolved"
     return song, None
@@ -311,6 +313,10 @@ def _apply_mapping(track_obj: ExternalListTrack, mapping: Any) -> bool:
     if song is None and mapping.provider == PROVIDER_DEEZER:
         try:
             song, error = _song_for_deezer_track(int(mapping.provider_id))
+        except DeezerRateLimited:
+            # Not a verdict on this track: leave the row PENDING so the batch
+            # can defer and retry it.
+            raise
         except Exception as e:  # provider outage: retry later
             logger.warning("[TRACK_MAPPING] Deezer track create failed: %s", e)
             song, error = None, f"Temporary error, will retry: {e}"
@@ -407,13 +413,19 @@ def _map_batch(external_list: ExternalList, batch_size: int, claim_id: str) -> b
     mapped_count = 0
     failed_count = 0
 
+    deferred: Optional[DeezerRateLimited] = None
     for track_obj, mapping in zip(pending_tracks, results):
         if is_task_cancelled(claim_id):
             logger.info(
                 "[TRACK_MAPPING] Mapping cancelled for '%s'", external_list.name
             )
             return False
-        if _apply_mapping(track_obj, mapping):
+        try:
+            applied = _apply_mapping(track_obj, mapping)
+        except DeezerRateLimited as exc:
+            deferred = exc
+            break
+        if applied:
             mapped_count += 1
         else:
             failed_count += 1
@@ -428,6 +440,22 @@ def _map_batch(external_list: ExternalList, batch_size: int, claim_id: str) -> b
         mapped_count,
         failed_count,
     )
+
+    if deferred is not None:
+        # The unprocessed rows are still PENDING; retry the chain after the
+        # provider's own back-off rather than failing them.
+        retry_after = max(int(deferred.retry_after_seconds), 1)
+        logger.warning(
+            "[TRACK_MAPPING] Deezer rate limited mapping '%s'; retrying in %ds",
+            external_list.name,
+            retry_after,
+        )
+        map_external_list_tracks.apply_async(
+            args=[external_list.id],
+            task_id=claim_id,
+            countdown=retry_after,
+        )
+        return False
 
     # Chain to self if more PENDING tracks remain
     remaining = ExternalListTrack.objects.filter(

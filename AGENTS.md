@@ -95,6 +95,8 @@ When backend schema changes:
 
 The committed local schema is the source of truth for fast local generation. Only fetch from a running server when backend schema changes.
 
+`yarn check-graphql` (from `frontend/`) runs codegen in memory against the committed schema and fails if an operation is invalid or the committed generated files are stale. It needs no running server; the pre-commit hook, CI and `make ci-check ARGS="--frontend"` run it.
+
 ## Database Changes
 
 Use Django ORM and migrations.

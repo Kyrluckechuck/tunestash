@@ -150,7 +150,7 @@ if [ "$FRONTEND" -eq 1 ]; then
     echo "Running frontend lint + tests (node:24)..."
     step "frontend" "$LOG_DIR/frontend.log" docker run --rm --user "$(id -u):$(id -g)" \
         -e HOME=/tmp -e CI=1 -v "$FE_DIR/frontend:/work" -w /work node:24 \
-        sh -c 'yarn install --frozen-lockfile && yarn lint && yarn test:run'
+        sh -c 'yarn install --frozen-lockfile && yarn lint && yarn check-graphql && yarn test:run'
 fi
 
 echo

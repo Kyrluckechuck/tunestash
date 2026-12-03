@@ -42,9 +42,8 @@ try {
     process.exit(1);
   }
 
-  // Run schema validation
-  console.log('\n2. Running GraphQL schema validation...');
-  execSync('yarn validate-schema', {
+  console.log('\n2. Checking operations and generated types offline...');
+  execSync('yarn check-graphql', {
     cwd: path.join(__dirname, '..'),
     stdio: 'inherit',
   });

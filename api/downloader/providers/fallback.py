@@ -234,6 +234,12 @@ class DownloadProviderChain:
         handled internally by each provider's endpoint manager.
         """
         if provider_name in self._initialized:
+            tidal = self._providers.get("tidal")
+            if provider_name == "tidal" and tidal is not None:
+                # Tidal's availability is just endpoint cooldown state, so
+                # re-check it: once its endpoints fail it must stop claiming
+                # to be available for the rest of the batch.
+                return await tidal.is_available()
             return True
 
         try:

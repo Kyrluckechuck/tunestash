@@ -293,6 +293,8 @@ class DeezerMetadataProvider(MetadataProvider):
     def get_album(self, provider_id: int | str) -> AlbumResult | None:
         try:
             album = self._client.get_album(int(provider_id))
+        except DeezerRateLimited:
+            raise
         except (deezer.exceptions.DeezerAPIException, httpx.HTTPError):
             return None
         return _to_album_result(album)
@@ -305,6 +307,8 @@ class DeezerMetadataProvider(MetadataProvider):
     def get_track(self, provider_id: int | str) -> TrackResult | None:
         try:
             track = self._client.get_track(int(provider_id))
+        except DeezerRateLimited:
+            raise
         except (deezer.exceptions.DeezerAPIException, httpx.HTTPError):
             return None
         return _to_track_result(track)

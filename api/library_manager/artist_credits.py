@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Optional, cast
 from django.db import IntegrityError, transaction
 from django.db.models import Exists, OuterRef, Q
 
+from src.providers.deezer_pacer import DeezerRateLimited
 from src.providers.metadata_base import ArtistCredit, TrackResult
 
 from .artist_aliases import (
@@ -501,6 +502,7 @@ def credits_for_track(
     fetch_missing: bool = True,
     provider: "DeezerMetadataProvider | Any | None" = None,
     listing_fallback: bool = True,
+    defer_on_rate_limit: bool = False,
 ) -> list[ArtistCredit]:
     """Every credit on ``track``, lead first.
 
@@ -508,12 +510,21 @@ def credits_for_track(
     track has no credits of its own. With ``listing_fallback`` a failed lookup
     degrades to the listing lead (acceptable for a brand-new song). Reconciling
     an existing song must pass ``listing_fallback=False`` so a failed or empty
-    enrichment yields ``[]`` and can never replace verified credits.
+    enrichment yields ``[]`` and can never replace verified credits. A caller
+    that can retry later passes ``defer_on_rate_limit`` so a Deezer rate limit
+    raises instead of degrading to the lead-only credits.
     """
     credits = list(track.credits)
     if not credits and fetch_missing and track.deezer_id:
         try:
             full = fetch_full_track(track.deezer_id, provider)
+        except DeezerRateLimited:
+            if defer_on_rate_limit:
+                raise
+            logger.warning(
+                "Deezer rate limited the credit lookup for track %s", track.deezer_id
+            )
+            full = None
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.warning(
                 "Deezer credit lookup failed for track %s: %s", track.deezer_id, exc
@@ -756,15 +767,22 @@ def create_song_with_credits(
     album: Optional[Album] = None,
     fetch_missing: bool = True,
     provider: "DeezerMetadataProvider | Any | None" = None,
+    defer_on_rate_limit: bool = False,
 ) -> Optional[Song]:
     """Create a Song whose primary artist is the track's lead, with credits.
 
     Returns None (and creates nothing) when the source supplies no resolvable
     lead, or when the lead is ambiguous against an existing same-name artist.
     An ambiguous non-lead credit is skipped and logged. Identity is never
-    inferred from the tracked/discography artist.
+    inferred from the tracked/discography artist. With ``defer_on_rate_limit``
+    a Deezer rate limit raises before anything is created.
     """
-    credits = credits_for_track(track, fetch_missing=fetch_missing, provider=provider)
+    credits = credits_for_track(
+        track,
+        fetch_missing=fetch_missing,
+        provider=provider,
+        defer_on_rate_limit=defer_on_rate_limit,
+    )
     with transaction.atomic():
         resolutions = resolve_credits(
             credits,

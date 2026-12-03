@@ -6,7 +6,7 @@ from typing import Any, Optional
 from django.db.models import Q
 
 from celery_app import app as celery_app
-from downloader.providers.base import TrackMetadata
+from downloader.providers.base import TrackMetadata, is_duration_compatible
 
 from ..models import Album, Artist
 from ..models import DownloadProvider as DownloadProviderEnum
@@ -65,6 +65,8 @@ def _try_resolve_to_deezer(song: Song) -> None:
                 logger.debug("Linked song %s to Deezer %d via ISRC", song.id, candidate)
                 return
         except Exception as e:
+            if _is_rate_limit_error(e):
+                raise
             logger.debug("ISRC lookup failed for song %s: %s", song.id, e)
 
     # Fall back to name search
@@ -98,15 +100,137 @@ def _try_resolve_to_deezer(song: Song) -> None:
                     )
                     return
         except Exception as e:
+            if _is_rate_limit_error(e):
+                raise
             logger.debug("Name search failed for song %s: %s", song.id, e)
 
 
-def _build_track_metadata(song: Song) -> TrackMetadata:
+class DownloadDeferred(Exception):
+    """A provider rate limit stopped a download batch before it finished.
+
+    ``unprocessed_song_ids`` are the songs that were never attempted, so a
+    caller can release any "attempted recently" stamp instead of burning it.
+    """
+
+    def __init__(self, source: str, unprocessed_song_ids: list[int]) -> None:
+        super().__init__(
+            f"{source} rate limit: deferring {len(unprocessed_song_ids)} song(s)"
+        )
+        self.source = source
+        self.unprocessed_song_ids = unprocessed_song_ids
+
+
+def _is_rate_limit_error(exc: BaseException) -> bool:
+    """True for Deezer/Spotify pacing or quota errors that should defer work."""
+    from downloader.spotify_gate import SpotifyGateError
+    from downloader.spotipy_tasks import SpotifyRateLimitError
+
+    from src.providers.deezer_pacer import DeezerRateLimited
+
+    return (
+        isinstance(exc, (DeezerRateLimited, SpotifyGateError, SpotifyRateLimitError))
+        or getattr(exc, "http_status", None) == 429
+    )
+
+
+def _rate_limit_source(exc: BaseException) -> str:
+    from src.providers.deezer_pacer import DeezerRateLimited
+
+    return "Deezer" if isinstance(exc, DeezerRateLimited) else "Spotify"
+
+
+# Spotify's ``tracks`` endpoint accepts at most 50 ids per request.
+_SPOTIFY_TRACKS_PER_CALL = 50
+
+
+def _fetch_spotify_durations(songs: list[Song]) -> dict[str, int]:
+    """Look up each song's duration on Spotify by gid, in batched requests.
+
+    The Song row stores no duration, and the Deezer track found by ISRC can be
+    a different edit of the same recording; the gid identifies the song's own
+    release. Rate limits propagate so the batch defers; any other failure is
+    logged and leaves those songs to the Deezer duration.
+    """
+    gids = list(dict.fromkeys(song.gid for song in songs if song.gid))
+    if not gids:
+        return {}
+
+    from downloader.spotify_gate import Priority, set_priority
+    from downloader.spotipy_tasks import PublicSpotifyClient
+
+    client = PublicSpotifyClient()
+    if client.sp is None:
+        logger.warning(
+            "Spotify client is not configured; using Deezer durations for retries"
+        )
+        return {}
+
+    durations: dict[str, int] = {}
+    # Background work never competes with user-triggered Spotify calls.
+    with set_priority(Priority.BULK):
+        for start in range(0, len(gids), _SPOTIFY_TRACKS_PER_CALL):
+            chunk = gids[start : start + _SPOTIFY_TRACKS_PER_CALL]
+            try:
+                payload = client.sp.tracks(chunk)
+            except Exception as exc:  # pylint: disable=broad-except
+                if _is_rate_limit_error(exc):
+                    raise
+                if getattr(exc, "http_status", None) == 403:
+                    # Spotify removed the batch endpoint for Development Mode
+                    # apps; every further batch would fail the same way.
+                    logger.warning(
+                        "Spotify batch /tracks returned 403 (endpoint not "
+                        "available to this app); falling back to Deezer "
+                        "durations for %d song(s)",
+                        len(gids) - start,
+                    )
+                    break
+                logger.warning(
+                    "Spotify duration lookup failed for %d song(s) (%s); "
+                    "using Deezer durations",
+                    len(chunk),
+                    type(exc).__name__,
+                )
+                continue
+            for track in (payload or {}).get("tracks") or []:
+                if track and track.get("id") and track.get("duration_ms"):
+                    durations[track["id"]] = int(track["duration_ms"])
+    return durations
+
+
+def _source_duration_ms(
+    song: Song, spotify_duration_ms: Optional[int], deezer_duration_ms: int
+) -> int:
+    """Pick the duration providers must match; 0 means unknown.
+
+    Spotify's duration (by the song's own gid) wins: in production the same
+    ISRC on Deezer was a different edit (180s vs 246.5s, 427s vs 267.6s) and
+    rejected the right candidate. Accepting "either" source instead would let
+    those other edits through, so a disagreement keeps Spotify and is logged.
+    """
+    if (
+        spotify_duration_ms
+        and deezer_duration_ms
+        and not is_duration_compatible(spotify_duration_ms, deezer_duration_ms)
+    ):
+        logger.warning(
+            "Song %s: Spotify duration %dms and Deezer duration %dms disagree "
+            "beyond tolerance; using Spotify",
+            song.id,
+            spotify_duration_ms,
+            deezer_duration_ms,
+        )
+    return spotify_duration_ms or deezer_duration_ms or 0
+
+
+def _build_track_metadata(
+    song: Song, spotify_duration_ms: Optional[int] = None
+) -> TrackMetadata:
     """Build TrackMetadata for a song, enriching from Deezer when available."""
     artist_name = song.primary_artist.name
     album_name = song.album.name if song.album else ""
     album_deezer_id = getattr(song.album, "deezer_id", None) if song.album else None
-    duration_ms = 0
+    deezer_duration_ms = 0
     isrc = song.isrc
     genres: tuple[str, ...] = ()
 
@@ -121,7 +245,7 @@ def _build_track_metadata(song: Song) -> TrackMetadata:
                 if not album_name and dz_track.album_name:
                     album_name = dz_track.album_name
                 if dz_track.duration_ms:
-                    duration_ms = dz_track.duration_ms
+                    deezer_duration_ms = dz_track.duration_ms
                 if not isrc and dz_track.isrc:
                     isrc = dz_track.isrc
                 if dz_track.artist_name:
@@ -130,8 +254,16 @@ def _build_track_metadata(song: Song) -> TrackMetadata:
                 dz_album = provider.get_album(album_deezer_id)
                 if dz_album and dz_album.genres:
                     genres = tuple(dz_album.genres)
-        except Exception:
-            pass
+        except Exception as exc:  # pylint: disable=broad-except
+            if _is_rate_limit_error(exc):
+                raise
+            logger.warning(
+                "Song %s: Deezer enrichment failed (%s); continuing without it",
+                song.id,
+                type(exc).__name__,
+            )
+
+    duration_ms = _source_duration_ms(song, spotify_duration_ms, deezer_duration_ms)
 
     from library_manager.artist_credits import source_credit_for
 
@@ -161,6 +293,15 @@ def _download_deezer_songs_via_fallback(
     """
     from downloader.providers.fallback import FallbackDownloader
 
+    try:
+        spotify_durations = _fetch_spotify_durations(songs)
+    except Exception as exc:  # pylint: disable=broad-except
+        if _is_rate_limit_error(exc):
+            raise DownloadDeferred(
+                _rate_limit_source(exc), [song.id for song in songs]
+            ) from exc
+        raise
+
     downloader = FallbackDownloader(
         provider_order=_get_fallback_order(),
     )
@@ -179,10 +320,19 @@ def _download_deezer_songs_via_fallback(
         async def _check_cancelled() -> None:
             await loop.run_in_executor(None, _check_sync)
 
-        for song in songs:
+        for index, song in enumerate(songs):
             _check_sync()
-            _try_resolve_to_deezer(song)
-            metadata = _build_track_metadata(song)
+            try:
+                _try_resolve_to_deezer(song)
+                metadata = _build_track_metadata(
+                    song, spotify_duration_ms=spotify_durations.get(song.gid or "")
+                )
+            except Exception as exc:  # pylint: disable=broad-except
+                if _is_rate_limit_error(exc):
+                    raise DownloadDeferred(
+                        _rate_limit_source(exc), [s.id for s in songs[index:]]
+                    ) from exc
+                raise
 
             rejected = _rejected_ids(song)
             result = loop.run_until_complete(
@@ -226,6 +376,42 @@ def _download_deezer_songs_via_fallback(
         finally:
             loop.close()
 
+    return downloaded, failed
+
+
+def _download_batch_with_history(
+    task_id: Optional[str], task_name: str, songs: list[Song]
+) -> tuple[int, int]:
+    """Run a periodic download batch under its own TaskHistory row.
+
+    Provider outcomes for failed songs are recorded on the row by the
+    downloader; this adds the batch summary and the final status. A rate-limit
+    deferral and any other error fail the row, then propagate to the task.
+    """
+    task_history = create_task_history(
+        task_id=task_id,
+        task_type="DOWNLOAD",
+        entity_type="SYSTEM",
+        task_name=task_name,
+    )
+    update_task_progress(
+        task_history, 0.0, f"Downloading {len(songs)} songs via fallback providers"
+    )
+    try:
+        downloaded, failed = _download_deezer_songs_via_fallback(
+            songs, task_history=task_history
+        )
+    except TaskCancelledException:
+        logger.info("%s cancelled via task history %s", task_name, task_history.task_id)
+        return 0, 0
+    except Exception as exc:
+        complete_task(task_history, success=False, error_message=str(exc))
+        raise
+
+    update_task_progress(
+        task_history, 100.0, f"{downloaded} downloaded, {failed} failed"
+    )
+    complete_task(task_history, success=True)
     return downloaded, failed
 
 
@@ -284,7 +470,13 @@ def retry_all_missing_known_songs(self: Any, task_id: Optional[str] = None) -> N
         logger.info(
             f"Downloading {len(songs_to_download)} missing songs via fallback providers"
         )
-        downloaded, failed = _download_deezer_songs_via_fallback(songs_to_download)
+        try:
+            downloaded, failed = _download_batch_with_history(
+                self.request.id, "retry_all_missing_known_songs", songs_to_download
+            )
+        except DownloadDeferred as exc:
+            logger.warning("Missing songs deferred: %s", exc)
+            return
         logger.info(f"Missing songs: {downloaded} downloaded, {failed} failed")
 
 
@@ -431,12 +623,24 @@ def validate_undownloaded_songs(
         )
         return
 
+    previous_attempts = {s.id: s.last_download_attempt for s in songs_to_download}
     Song.objects.filter(id__in=song_ids).update(last_download_attempt=timezone.now())
 
     logger.info(
         f"Downloading {len(songs_to_download)} missing songs via fallback providers"
     )
-    downloaded, failed = _download_deezer_songs_via_fallback(songs_to_download)
+    try:
+        downloaded, failed = _download_batch_with_history(
+            self.request.id, "validate_undownloaded_songs", songs_to_download
+        )
+    except DownloadDeferred as exc:
+        # Songs that were never attempted must not lose their weekly retry.
+        for song_id in exc.unprocessed_song_ids:
+            Song.objects.filter(id=song_id).update(
+                last_download_attempt=previous_attempts.get(song_id)
+            )
+        logger.warning("Validation deferred: %s", exc)
+        return
     logger.info(f"Validation: {downloaded} downloaded, {failed} failed")
 
     logger.info(f"Completed validation attempt for {len(songs_to_download)} songs")
@@ -535,7 +739,13 @@ def retry_failed_songs(self: Any) -> None:
                 f"Starting download retry for {len(songs_to_download)} songs "
                 f"via fallback providers"
             )
-            downloaded, failed = _download_deezer_songs_via_fallback(songs_to_download)
+            try:
+                downloaded, failed = _download_batch_with_history(
+                    self.request.id, "retry_failed_songs", songs_to_download
+                )
+            except DownloadDeferred as exc:
+                logger.warning("Retry deferred: %s", exc)
+                return
             logger.info(f"Retry: {downloaded} downloaded, {failed} failed")
 
         logger.info(f"Completed retry attempt for {song_count} songs")

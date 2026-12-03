@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import glob
 import json
 import logging
 import os
@@ -57,6 +58,15 @@ YTDLP_TOTAL_TIMEOUT = 300
 # Download to a temp path and publish with an atomic rename so a timeout,
 # network error, or hard kill never leaves a partial file at the final path.
 _PART_SUFFIX = ".part"
+
+
+def _temp_siblings(temp_base: Path) -> list[Path]:
+    """Files yt-dlp wrote for ``temp_base``, whatever the extension.
+
+    Track titles are part of the name and may contain glob metacharacters
+    (``[Remix]``), so the name is escaped rather than used as a pattern.
+    """
+    return list(temp_base.parent.glob(f"{glob.escape(temp_base.name)}.*"))
 
 
 class DownloadCancelled(Exception):
@@ -451,7 +461,7 @@ class YouTubeMusicProvider(DownloadProvider):
         excluded_track_ids: Optional[Iterable[str]] = None,
     ) -> Optional[TrackMatch]:
         """Search YouTube Music's song catalog, excluding ordinary videos."""
-        from downloader.track_matcher import score_track_match
+        from downloader.track_matcher import score_track_match, titles_match_exactly
         from ytmusicapi import YTMusic
 
         counts = dict(
@@ -502,7 +512,13 @@ class YouTubeMusicProvider(DownloadProvider):
                     duration_tolerance_s=DURATION_TOLERANCE_MS / 1000.0,
                 )
 
-                if confidence > best_confidence:
+                # Without a source duration nothing else vouches for the
+                # recording, so a fuzzy title ("Sings" for "Sing") is not
+                # enough: only an exact normalized title is eligible.
+                title_verified = bool(duration_ms) or titles_match_exactly(
+                    title, result_title
+                )
+                if title_verified and confidence > best_confidence:
                     best_confidence = confidence
                     # Construct thumbnail URL from video_id rather than relying
                     # on entry["thumbnail"]; extract_flat search results omit
@@ -615,7 +631,7 @@ class YouTubeMusicProvider(DownloadProvider):
                 cancellation_check=cancellation_check,
             )
 
-            produced = sorted(temp_base.parent.glob(f"{temp_base.name}.*"))
+            produced = sorted(_temp_siblings(temp_base))
             if not produced:
                 return DownloadResult(
                     success=False,
@@ -667,7 +683,7 @@ class YouTubeMusicProvider(DownloadProvider):
                 error=str(e),
             )
         finally:
-            for leftover in temp_base.parent.glob(f"{temp_base.name}.*"):
+            for leftover in _temp_siblings(temp_base):
                 try:
                     leftover.unlink(missing_ok=True)
                 except OSError:

@@ -10,9 +10,14 @@ from __future__ import annotations
 import re
 
 from src.providers.deezer import DeezerMetadataProvider
+from src.providers.deezer_pacer import DeezerRateLimited
 from src.queuetip.resolution.apple import resolve_apple_track
 from src.queuetip.resolution.candidate import TrackCandidate
-from src.queuetip.resolution.errors import TrackNotFoundError, UnsupportedURLError
+from src.queuetip.resolution.errors import (
+    ProviderUnavailableError,
+    TrackNotFoundError,
+    UnsupportedURLError,
+)
 from src.queuetip.resolution.spotify import resolve_spotify_track
 
 _DEEZER_TRACK_RE = re.compile(r"deezer\.com/(?:\w+/)?track/(\d+)")
@@ -23,7 +28,12 @@ def _resolve_deezer_track(url: str) -> TrackCandidate:
     if not match:
         raise TrackNotFoundError(f"Not a Deezer track URL: {url}")
     deezer_id = match.group(1)
-    track = DeezerMetadataProvider().get_track(deezer_id)
+    try:
+        track = DeezerMetadataProvider().get_track(deezer_id)
+    except DeezerRateLimited as exc:
+        raise ProviderUnavailableError(
+            "Deezer is temporarily unavailable; please try again in a moment."
+        ) from exc
     if track is None:
         raise TrackNotFoundError(f"Deezer track not found: {url}")
     return TrackCandidate(
