@@ -32,6 +32,11 @@ if [ -d "frontend" ]; then
 
     if [ -n "$FE_TS_FILES" ] || [ -n "$FE_LINT_FILES" ] || [ -n "$FE_PRETTIER_FILES" ] || [ -n "$FE_GQL_TYPES" ] || [ -n "$FE_GQL_QUERIES" ]; then
         echo "🔧 Running frontend checks on staged files..."
+        # A missing toolchain must not masquerade as a lint/format failure.
+        if ! command -v yarn >/dev/null 2>&1; then
+            echo "❌ yarn not found on PATH; frontend checks need Node 24 + Yarn (see AGENTS.md prerequisites)."
+            exit 1
+        fi
         (
             cd frontend || exit 1
             # GraphQL generated types validation when queries/types changed
@@ -76,7 +81,7 @@ if [ -d "frontend" ]; then
             if [ -n "$FE_PRETTIER_FILES" ]; then
                 echo "🎨 Prettier check (changed files)..."
                 # shellcheck disable=SC2086
-                yarn -s prettier --check $FE_PRETTIER_FILES >/dev/null 2>&1 || {
+                yarn -s prettier --check $FE_PRETTIER_FILES || {
                     echo "❌ Prettier format check failed."; exit 1; }
             fi
         ) || exit 1

@@ -620,7 +620,9 @@ def _best_effort_delete_remote(access_token: str, playlist_id: str) -> None:
             "DELETE",
             f"{SPOTIFY_API_BASE}/me/library",
             headers={"Authorization": f"Bearer {access_token}"},
-            json={"uris": [f"spotify:playlist:{playlist_id}"]},
+            # Spotify reads uris only from the query string here; a JSON body is
+            # rejected with 400.
+            params={"uris": f"spotify:playlist:{playlist_id}"},
             timeout=15.0,
         )
         if response.status_code not in (200, 204):

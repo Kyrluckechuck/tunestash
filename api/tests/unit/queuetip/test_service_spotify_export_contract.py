@@ -52,7 +52,11 @@ def test_create_playlist_uses_me_playlists():
     assert pid == "p1"
     assert url.endswith("p1")
     assert post.call_args.args[0] == f"{SPOTIFY_API_BASE}/me/playlists"
-    assert post.call_args.kwargs["json"]["name"] == "My Mix"
+    assert post.call_args.kwargs["json"] == {
+        "name": "My Mix",
+        "public": False,
+        "description": "Created by Queuetip",
+    }
 
 
 def test_create_playlist_403_raises_clear_error():
@@ -78,8 +82,14 @@ def test_replace_tracks_uses_items_endpoint_and_appends_remainder():
         _replace_tracks("tok", "p1", [f"spotify:track:t{i}" for i in range(105)])
     assert put.call_args.args[0] == f"{SPOTIFY_API_BASE}/playlists/p1/items"
     assert post.call_args.args[0] == f"{SPOTIFY_API_BASE}/playlists/p1/items"
-    assert len(put.call_args.kwargs["json"]["uris"]) == 100
-    assert len(post.call_args.kwargs["json"]["uris"]) == 5
+    assert put.call_args.kwargs["json"] == {
+        "uris": [f"spotify:track:t{i}" for i in range(100)]
+    }
+    assert post.call_args.kwargs["json"] == {
+        "uris": [f"spotify:track:t{i}" for i in range(100, 105)]
+    }
+    assert "params" not in put.call_args.kwargs
+    assert "params" not in post.call_args.kwargs
 
 
 def test_add_tracks_in_batches_uses_items_endpoint():
@@ -89,6 +99,8 @@ def test_add_tracks_in_batches_uses_items_endpoint():
     ) as post:
         _add_tracks_in_batches("tok", "p1", ["spotify:track:t1"])
     assert post.call_args.args[0] == f"{SPOTIFY_API_BASE}/playlists/p1/items"
+    assert post.call_args.kwargs["json"] == {"uris": ["spotify:track:t1"]}
+    assert "params" not in post.call_args.kwargs
 
 
 def test_cleanup_uses_me_library_with_uri():
@@ -97,8 +109,13 @@ def test_cleanup_uses_me_library_with_uri():
         return_value=_response(200),
     ) as request:
         _best_effort_delete_remote("tok", "p1")
+    assert request.call_args.args[0] == "DELETE"
     assert request.call_args.args[1] == f"{SPOTIFY_API_BASE}/me/library"
-    assert request.call_args.kwargs["json"]["uris"] == ["spotify:playlist:p1"]
+    # DELETE /me/library documents uris as a query parameter; a JSON body gets 400.
+    assert request.call_args.kwargs["params"] == {"uris": "spotify:playlist:p1"}
+    assert "json" not in request.call_args.kwargs
+    assert "content" not in request.call_args.kwargs
+    assert "data" not in request.call_args.kwargs
 
 
 def test_validation_uses_bounded_individual_lookups_and_cache():

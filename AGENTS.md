@@ -90,7 +90,7 @@ When adding or changing frontend GraphQL operations:
 When backend schema changes:
 1. Update the schema/resolvers under `api/src/schema/` or related GraphQL type modules.
 2. Start the dev stack if needed: `make dev-container`.
-3. Fetch the updated schema and regenerate types with `make graphql-schema-fetch`.
+3. Export the updated schema SDL from the `web` container and regenerate types with `make graphql-schema-fetch`.
 4. Commit the generated schema/types.
 
 The committed local schema is the source of truth for fast local generation. Only fetch from a running server when backend schema changes.

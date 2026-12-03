@@ -184,18 +184,20 @@ test-migrations:
 
 graphql-generate-local:
 	@echo "📝 Generating GraphQL types from local schema file (no server needed)..."
-	@cd frontend && yarn generate:local
+	@cd frontend && yarn generate
 	@echo "✅ GraphQL types generated from local schema!"
 
 graphql-schema-fetch:
-	@echo "🔄 Fetching GraphQL schema from running server..."
-	@if docker compose ps web | grep -q "Up"; then \
-		docker compose exec frontend-dev sh -c "GRAPHQL_CODEGEN_ENDPOINT=http://web:5000/graphql yarn schema:fetch"; \
-		echo "✅ Schema fetched and types generated!"; \
-	else \
+	@echo "🔄 Exporting GraphQL schema from the web container..."
+	@if ! docker compose ps web | grep -q "Up"; then \
 		echo "❌ Error: Web service is not running. Start it with 'make dev-container' first."; \
 		exit 1; \
 	fi
+	@docker compose exec -T web python manage.py export_graphql_schema > frontend/src/types/generated/schema.graphql.tmp \
+		|| { rm -f frontend/src/types/generated/schema.graphql.tmp; exit 1; }
+	@mv frontend/src/types/generated/schema.graphql.tmp frontend/src/types/generated/schema.graphql
+	@docker compose exec -T frontend-dev yarn generate
+	@echo "✅ Schema exported and types generated!"
 
 graphql-generate: graphql-generate-local
 
