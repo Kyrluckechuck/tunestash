@@ -52,8 +52,8 @@ class OneOffTaskService:
             description=(
                 "Store track durations and ISRCs, and album UPC, release date, "
                 "genres and cover, from Deezer before its public API ends in "
-                "January 2027. Two paced requests per album; resumable, and "
-                "failed reads are retried on a later run."
+                "January 2027. Two paced requests per album; resumable. "
+                "Albums that failed are retried when the task is run again."
             ),
             category="data-migration",
             task_func=archive_deezer_metadata,

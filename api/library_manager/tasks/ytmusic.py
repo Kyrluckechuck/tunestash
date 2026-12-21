@@ -53,14 +53,42 @@ def ytmusic_artists_due(sync_all: bool) -> QuerySet[Artist]:
 def try_link_artist_to_ytmusic(artist: Artist) -> bool:
     """Link if the evidence allows; any failure leaves the artist unlinked."""
     from src.providers.ytmusic_metadata import YouTubeMusicMetadataProvider
+    from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
 
     try:
-        return link_artist_to_ytmusic(
+        linked = link_artist_to_ytmusic(
             artist, YouTubeMusicMetadataProvider(raise_errors=True)
         )
+    except YouTubeMusicRateLimited:
+        raise
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.debug("YouTube Music link attempt for %s failed: %s", artist.name, exc)
         return False
+    # Only a completed attempt counts toward the retry cooldown.
+    Artist.objects.filter(pk=artist.pk).update(ytmusic_link_attempted_at=timezone.now())
+    return linked
+
+
+def _absorb_bare_holder(holder: Artist, artist: Artist) -> bool:
+    """Merge an artist known only by this channel (e.g. created by a QueueTip
+    contribution) into the artist the evidence just confirmed for it.
+
+    A holder with any other identity or tracking is a real, separate row.
+    """
+    import io
+
+    from ..management.commands.merge_duplicate_artists import _merge_artist
+
+    if (
+        holder.tracking_tier != TrackingTier.UNTRACKED
+        or holder.deezer_id
+        or holder.gid
+        or _key(holder.name) != _key(artist.name)
+    ):
+        return False
+    _merge_artist(holder, artist, io.StringIO())
+    artist.refresh_from_db()
+    return True
 
 
 def link_artist_to_ytmusic(artist: Artist, provider: Any) -> bool:
@@ -95,8 +123,20 @@ def link_artist_to_ytmusic(artist: Artist, provider: Any) -> bool:
                 confirmed,
             )
         return False
-    if Artist.objects.filter(youtube_id=confirmed[0]).exclude(pk=artist.pk).exists():
+    holder = (
+        Artist.objects.filter(youtube_id=confirmed[0]).exclude(pk=artist.pk).first()
+    )
+    if holder is not None and not _absorb_bare_holder(holder, artist):
+        logger.info(
+            "YouTube Music channel %s for '%s' (id=%d) already belongs to id=%d",
+            confirmed[0],
+            artist.name,
+            artist.id,
+            holder.id,
+        )
         return False
+    if artist.youtube_id == confirmed[0]:
+        return True  # the merge moved the channel onto this artist
     if not _attach_id(artist, "youtube_id", confirmed[0]):
         return False
     artist.youtube_id = confirmed[0]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Optional, Set  # noqa: E402
 
 from django.db.models import Case, Exists, IntegerField, OuterRef, Value, When
@@ -775,6 +776,20 @@ def _try_link_artist_to_deezer(
     return _assign_deezer_id_to_artist(artist, match.deezer_id, "name search + ISRC")
 
 
+# Retry cadence for artists the evidence could not link to YouTube Music.
+_YTMUSIC_LINK_RETRY = timedelta(days=7)
+
+
+def _deezer_editorial_artist_ids() -> set[int]:
+    """Tracked Deezer artists not yet linked: linked ones come from Explore,
+    and an editorial hit would add a second row for the same release."""
+    return set(
+        Artist.objects.filter(
+            tracking_tier__gte=1, deezer_id__isnull=False, youtube_id__isnull=True
+        ).values_list("deezer_id", flat=True)
+    )
+
+
 @celery_app.task(
     bind=True, name="library_manager.tasks.sync_tracked_artists_metadata"
 )  # Scheduled via Celery Beat — :00 syncs all tracked, :30 syncs favourites only
@@ -849,14 +864,14 @@ def sync_tracked_artists_metadata(
         linked_count = 0
         checked_count = 0
 
+        from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
+
         from .ytmusic import try_link_artist_to_ytmusic
 
-        for artist in artists_to_check:
-            if try_link_artist_to_ytmusic(artist):
-                # Checked on YouTube Music from the next run on.
-                linked_count += 1
-                continue
+        link_cutoff = timezone.now() - _YTMUSIC_LINK_RETRY
+        linking = True
 
+        for artist in artists_to_check:
             # Generate deterministic task ID for deduplication
             task_id = generate_task_id(
                 "library_manager.tasks.fetch_all_albums_for_artist", artist.id
@@ -870,6 +885,19 @@ def sync_tracked_artists_metadata(
                 )
                 skipped_pending += 1
                 continue
+
+            if linking and (
+                artist.ytmusic_link_attempted_at is None
+                or artist.ytmusic_link_attempted_at < link_cutoff
+            ):
+                try:
+                    if try_link_artist_to_ytmusic(artist):
+                        # Checked on YouTube Music from the next run on.
+                        linked_count += 1
+                        continue
+                except YouTubeMusicRateLimited:
+                    # Further attempts would only extend the block.
+                    linking = False
 
             # Link Deezer ID if missing (one-time per artist)
             if not artist.deezer_id:
@@ -1138,7 +1166,7 @@ def scan_new_releases_for_tracked_artists(self: Any) -> None:
     from src.app_settings.registry import get_setting_with_default
     from src.providers.deezer import get_deezer_json
 
-    from ..models import Album, Artist
+    from ..models import Album
 
     # Explore covers linked artists; Deezer's editorial lists stay as a
     # supplement while its public API lasts.
@@ -1146,11 +1174,7 @@ def scan_new_releases_for_tracked_artists(self: Any) -> None:
 
     genre_ids = get_setting_with_default("new_releases_genre_ids", [0])
 
-    tracked_deezer_ids = set(
-        Artist.objects.filter(
-            tracking_tier__gte=1, deezer_id__isnull=False
-        ).values_list("deezer_id", flat=True)
-    )
+    tracked_deezer_ids = _deezer_editorial_artist_ids()
     if not tracked_deezer_ids:
         logger.info("[NEW RELEASES] No tracked artists with Deezer IDs")
         return

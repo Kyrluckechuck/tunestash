@@ -336,6 +336,18 @@ class DeezerMetadataProvider(MetadataProvider):
         album = self._client.get_album(int(provider_id))
         return [_to_track_result(t) for t in album.get_tracks()]
 
+    def get_album_with_tracks(
+        self, provider_id: int | str
+    ) -> tuple[AlbumResult, list[TrackResult]]:
+        """Album details and its tracklist from one album request.
+
+        Raises like :meth:`get_album_tracks`.
+        """
+        album = self._client.get_album(int(provider_id))
+        return _to_album_result(album), [
+            _to_track_result(t) for t in album.get_tracks()
+        ]
+
     def get_track(
         self, provider_id: int | str, raise_errors: bool = False
     ) -> TrackResult | None:

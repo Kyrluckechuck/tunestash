@@ -29,7 +29,7 @@ def _setup():
 
 def _provider() -> MagicMock:
     provider = MagicMock()
-    provider.get_album_tracks.return_value = [
+    tracks = [
         TrackResult(
             name="One More Time",
             artist_name="Daft Punk",
@@ -38,7 +38,7 @@ def _provider() -> MagicMock:
             duration_ms=320000,
         )
     ]
-    provider.get_album.return_value = AlbumResult(
+    info = AlbumResult(
         name="Discovery",
         artist_name="Daft Punk",
         deezer_id=302127,
@@ -47,6 +47,7 @@ def _provider() -> MagicMock:
         image_url="https://e/cover.jpg",
         upc="724384960650",
     )
+    provider.get_album_with_tracks.return_value = (info, tracks)
     return provider
 
 
@@ -75,7 +76,9 @@ class TestArchiveDeezerMetadata:
     @patch("src.providers.deezer.DeezerMetadataProvider")
     def test_failed_read_is_not_recorded(self, mock_cls, mock_chain) -> None:
         album, song = _setup()
-        mock_cls.return_value.get_album_tracks.side_effect = ConnectionError("down")
+        mock_cls.return_value.get_album_with_tracks.side_effect = ConnectionError(
+            "down"
+        )
 
         archive_deezer_metadata.run(batch_size=10)
 
@@ -90,7 +93,9 @@ class TestArchiveDeezerMetadata:
         from src.providers.deezer_pacer import DeezerRateLimited
 
         album, _ = _setup()
-        mock_cls.return_value.get_album_tracks.side_effect = DeezerRateLimited("slow")
+        mock_cls.return_value.get_album_with_tracks.side_effect = DeezerRateLimited(
+            "slow"
+        )
 
         archive_deezer_metadata.run(batch_size=10)
 
@@ -109,7 +114,7 @@ class TestArchiveDeezerMetadata:
 
         archive_deezer_metadata.run(batch_size=10)
 
-        mock_cls.return_value.get_album_tracks.assert_not_called()
+        mock_cls.return_value.get_album_with_tracks.assert_not_called()
         mock_chain.assert_not_called()
 
 
@@ -140,10 +145,10 @@ def test_archive_calls_match_real_provider_signatures() -> None:
     album, _ = _setup()
     with (
         patch.object(
-            DeezerMetadataProvider, "get_album_tracks", autospec=True, return_value=[]
-        ),
-        patch.object(
-            DeezerMetadataProvider, "get_album", autospec=True, return_value=None
+            DeezerMetadataProvider,
+            "get_album_with_tracks",
+            autospec=True,
+            return_value=(None, []),
         ),
         patch.object(DeezerMetadataProvider, "__init__", return_value=None),
     ):

@@ -133,6 +133,11 @@ class Artist(models.Model):
     )
     added_at: models.DateTimeField = models.DateTimeField(auto_now_add=True)
     last_synced_at: models.DateTimeField = models.DateTimeField(default=None, null=True)
+    # Last YouTube Music link attempt that completed; paces retries of
+    # artists the evidence cannot link.
+    ytmusic_link_attempted_at: models.DateTimeField = models.DateTimeField(
+        null=True, blank=True
+    )
     last_downloaded_at: models.DateTimeField = models.DateTimeField(
         default=None, null=True
     )

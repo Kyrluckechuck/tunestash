@@ -8,7 +8,7 @@ column — its CheckConstraint requires gid, deezer_id, or youtube_id).
 
 from __future__ import annotations
 
-from django.db import IntegrityError
+from django.db import IntegrityError, connection, transaction
 
 from library_manager.models import Artist, Song, TrackingTier
 from library_manager.tasks import download_deezer_track, download_track_by_spotify_gid
@@ -99,17 +99,22 @@ def _create_ytmusic_song(candidate: TrackCandidate) -> Song:
                 "tracking_tier": TrackingTier.UNTRACKED,
             },
         )
-    try:
+    # Album-less songs fall outside the per-album unique constraint, so
+    # concurrent contributions of one video serialize on a lock instead.
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                [f"ytmusic-song:{candidate.source_id}"],
+            )
+        existing = Song.objects.filter(youtube_id=candidate.source_id).first()
+        if existing is not None:
+            return existing
         return Song.objects.create(
             name=candidate.track_name,
             youtube_id=candidate.source_id,
             primary_artist=artist,
         )
-    except IntegrityError:
-        existing = _find_existing_song(candidate)
-        if existing is not None:
-            return existing
-        raise
 
 
 def _create_song(candidate: TrackCandidate) -> Song:

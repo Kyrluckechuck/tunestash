@@ -23,8 +23,7 @@ def _archive_album(album: Album, provider: Any) -> None:
     from src.providers.deezer import is_not_found
 
     try:
-        tracks = provider.get_album_tracks(album.deezer_id)
-        info = provider.get_album(album.deezer_id, raise_errors=True)
+        info, tracks = provider.get_album_with_tracks(album.deezer_id)
     except Exception as exc:  # pylint: disable=broad-exception-caught
         if not is_not_found(exc):
             raise
@@ -42,6 +41,16 @@ def _archive_album(album: Album, provider: Any) -> None:
             fields.append("isrc")
         if fields:
             song.save(update_fields=fields)
+
+    unmatched = Song.objects.filter(album=album, deezer_id__isnull=True).count()
+    if unmatched:
+        # Never matched by name or position; these keep Spotify or YouTube
+        # Music durations instead.
+        logger.info(
+            "[DEEZER ARCHIVE] album id=%d: %d songs without a Deezer id skipped",
+            album.id,
+            unmatched,
+        )
 
     fields = ["deezer_archived_at"]
     if info is not None:
