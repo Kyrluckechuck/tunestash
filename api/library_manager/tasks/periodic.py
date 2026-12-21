@@ -794,7 +794,12 @@ def sync_tracked_artists_metadata(
     """
     from django.db.models import Q
 
+    from src.app_settings.registry import get_setting_with_default
     from src.providers.deezer import DeezerMetadataProvider
+
+    if get_setting_with_default("metadata_provider", "deezer") == "ytmusic":
+        _sync_tracked_artists_ytmusic(batch_size, sync_all)
+        return
 
     try:
         # Backpressure: check pending artist syncs
@@ -971,6 +976,153 @@ def sync_tracked_artists_metadata(
         logger.error(f"Error in sync_tracked_artists_metadata: {e}", exc_info=True)
 
 
+def _sync_tracked_artists_ytmusic(batch_size: int, sync_all: bool) -> None:
+    """Check due tracked artists on YouTube Music; queue a fetch on news.
+
+    An empty or failed discography read is not recorded as a check, so a
+    parser or network failure is retried instead of hiding new releases.
+    """
+    from src.providers.ytmusic_metadata import YouTubeMusicMetadataProvider
+    from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
+
+    from .core import TaskPriority
+    from .ytmusic import link_artist_to_ytmusic, ytmusic_artists_due
+
+    pending_syncs = TaskHistory.objects.filter(
+        task_id__startswith="library_manager.tasks.fetch_all_albums_for_artist",
+        status__in=["PENDING", "RUNNING"],
+    ).count()
+    if pending_syncs >= _MAX_PENDING_ARTIST_SYNCS:
+        logger.info("Skipping YouTube Music artist scan - %d pending", pending_syncs)
+        return
+
+    provider = YouTubeMusicMetadataProvider(raise_errors=True)
+    checked = queued = linked = unchanged = 0
+    for artist in list(ytmusic_artists_due(sync_all)[:batch_size]):
+        task_id = generate_task_id(
+            "library_manager.tasks.fetch_all_albums_for_artist", artist.id
+        )
+        if is_task_pending_or_running(task_id)[0]:
+            continue
+        try:
+            if not artist.youtube_id:
+                if not link_artist_to_ytmusic(artist, provider):
+                    artist.last_synced_at = timezone.now()
+                    artist.save(update_fields=["last_synced_at"])
+                    continue
+                linked += 1
+            recent = provider.get_artist_albums(
+                artist.youtube_id, limit=_DEEZER_ALBUMS_TO_CHECK
+            )
+        except YouTubeMusicRateLimited as exc:
+            logger.warning("YouTube Music rate limited; stopping scan: %s", exc)
+            break
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.warning("YouTube Music scan failed for %s: %s", artist.name, exc)
+            continue
+        if not recent:
+            continue
+        checked += 1
+
+        local = Album.objects.filter(artist=artist)
+        known_ids = set(
+            local.filter(youtube_id__isnull=False).values_list("youtube_id", flat=True)
+        )
+        known_titles = {normalize_name(n) for n in local.values_list("name", flat=True)}
+        unlinked_titles = {
+            normalize_name(n)
+            for n in local.filter(youtube_id__isnull=True).values_list(
+                "name", flat=True
+            )
+        }
+        news = [
+            r
+            for r in recent
+            if r.youtube_id not in known_ids
+            and (
+                normalize_name(r.name) not in known_titles
+                or normalize_name(r.name) in unlinked_titles
+            )
+        ]
+        if news and helpers.enqueue_fetch_all_albums_for_artist(
+            artist.id,
+            priority=TaskPriority.ARTIST_SYNC,
+            countdown=queued * _ARTIST_FETCH_STAGGER_SECONDS,
+        ):
+            queued += 1
+            continue
+        artist.last_synced_at = timezone.now()
+        artist.save(update_fields=["last_synced_at"])
+        unchanged += 1
+
+    logger.info(
+        "YouTube Music artist scan: checked %d, queued %d, linked %d, unchanged %d",
+        checked,
+        queued,
+        linked,
+        unchanged,
+    )
+
+
+def _scan_ytmusic_new_releases() -> None:
+    """Create and queue Explore new releases by tracked artists.
+
+    Explore is a short global list, so this only speeds up discovery; the
+    per-artist scan remains the complete check.
+    """
+    from src.providers.ytmusic_metadata import YouTubeMusicMetadataProvider
+    from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
+
+    tracked = {
+        a.youtube_id: a
+        for a in Artist.objects.filter(
+            tracking_tier__gte=TrackingTier.TRACKED, youtube_id__isnull=False
+        )
+    }
+    if not tracked:
+        logger.info("[NEW RELEASES] No tracked artists with YouTube Music ids")
+        return
+    try:
+        releases = YouTubeMusicMetadataProvider(raise_errors=True).get_new_releases()
+    except YouTubeMusicRateLimited as exc:
+        logger.warning("[NEW RELEASES] YouTube Music rate limited: %s", exc)
+        return
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.warning("[NEW RELEASES] YouTube Music Explore failed: %s", exc)
+        return
+
+    queued = 0
+    for release in releases:
+        artist = tracked.get(release.artist_youtube_id or "")
+        if artist is None or not release.youtube_id:
+            continue
+        if Album.objects.filter(youtube_id=release.youtube_id).exists():
+            continue
+        title = normalize_name(release.name)
+        if any(
+            normalize_name(n) == title
+            for n in Album.objects.filter(artist=artist).values_list("name", flat=True)
+        ):
+            continue
+        album = Album.objects.create(
+            name=release.name,
+            youtube_id=release.youtube_id,
+            artist=artist,
+            spotify_uri="",
+            total_tracks=release.total_tracks or 0,
+            album_type=release.album_type,
+            album_group=release.album_group or release.album_type,
+            wanted=True,
+        )
+        if helpers.enqueue_download_single_album(album.id):
+            queued += 1
+    logger.info(
+        "[NEW RELEASES] YouTube Music Explore: %d releases, %d queued",
+        len(releases),
+        queued,
+    )
+
+
 @celery_app.task(
     bind=True, name="library_manager.tasks.scan_new_releases_for_tracked_artists"
 )
@@ -988,6 +1140,10 @@ def scan_new_releases_for_tracked_artists(self: Any) -> None:
     from src.providers.deezer import get_deezer_json
 
     from ..models import Album, Artist
+
+    if get_setting_with_default("metadata_provider", "deezer") == "ytmusic":
+        _scan_ytmusic_new_releases()
+        return
 
     genre_ids = get_setting_with_default("new_releases_genre_ids", [0])
 

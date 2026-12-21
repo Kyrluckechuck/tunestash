@@ -8,6 +8,7 @@ from django.db.models.functions import Now
 from celery_app import app as celery_app
 
 from src.providers.deezer_pacer import DeezerRateLimited
+from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
 
 from ..models import Artist, TaskHistory
 from .core import (
@@ -18,6 +19,7 @@ from .core import (
     update_task_progress,
 )
 from .deezer import _fetch_albums_via_deezer
+from .ytmusic import _fetch_albums_via_ytmusic
 
 _RATE_LIMIT_RETRIES = 5
 
@@ -43,20 +45,42 @@ def fetch_all_albums_for_artist(self: Any, artist_id: int) -> None:
             task_history, 0.0, f"Starting fetch for artist {artist.name}"
         )
 
-        if not artist.deezer_id:
-            msg = (
-                f"Artist {artist.name} (id={artist.id}) has no deezer_id. "
-                f"Run catalog migration first."
+        from src.app_settings.registry import get_setting_with_default
+
+        if get_setting_with_default("metadata_provider", "deezer") == "ytmusic":
+            if not artist.youtube_id:
+                msg = (
+                    f"Artist {artist.name} (id={artist.id}) has no youtube_id. "
+                    f"Run catalog migration first."
+                )
+                logger.warning(msg)
+                complete_task(task_history, success=False, error_message=msg)
+                return
+
+            update_task_progress(
+                task_history,
+                25.0,
+                f"Fetching albums for {artist.name} from YouTube Music",
             )
-            logger.warning(msg)
-            complete_task(task_history, success=False, error_message=msg)
-            return
 
-        update_task_progress(
-            task_history, 25.0, f"Fetching albums for {artist.name} from Deezer"
-        )
+            created_count, linked_count = _fetch_albums_via_ytmusic(
+                artist, task_history
+            )
+        else:
+            if not artist.deezer_id:
+                msg = (
+                    f"Artist {artist.name} (id={artist.id}) has no deezer_id. "
+                    f"Run catalog migration first."
+                )
+                logger.warning(msg)
+                complete_task(task_history, success=False, error_message=msg)
+                return
 
-        created_count, linked_count = _fetch_albums_via_deezer(artist, task_history)
+            update_task_progress(
+                task_history, 25.0, f"Fetching albums for {artist.name} from Deezer"
+            )
+
+            created_count, linked_count = _fetch_albums_via_deezer(artist, task_history)
 
         artist.last_synced_at = Now()
         artist.save()
@@ -71,7 +95,7 @@ def fetch_all_albums_for_artist(self: Any, artist_id: int) -> None:
     except TaskCancelledException:
         # The row is already CANCELLED; leave completed items as they are.
         pass
-    except DeezerRateLimited as e:
+    except (DeezerRateLimited, YouTubeMusicRateLimited) as e:
         # Quota/pacing is transient: keep the dedup claim open and retry later
         # instead of failing the artist. Jitter spreads retried artists out.
         if self.request.retries >= _RATE_LIMIT_RETRIES:

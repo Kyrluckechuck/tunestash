@@ -125,6 +125,25 @@ class AlbumService(BaseService[Album]):
                 message=f"Failed to import album: {str(e)}",
             )
 
+    async def import_from_ytmusic(self, youtube_id: str) -> MutationResult:
+        """Import an album from YouTube Music into the library."""
+        from library_manager.tasks.ytmusic import import_ytmusic_album
+
+        try:
+            album, message = await sync_to_async(import_ytmusic_album)(youtube_id)
+            if album is None:
+                return MutationResult(success=False, message=message)
+            return MutationResult(
+                success=True,
+                message=message,
+                album=await sync_to_async(self._to_graphql_type)(album),
+            )
+        except Exception as e:
+            logger.exception("Failed to import album from YouTube Music")
+            return MutationResult(
+                success=False, message=f"Failed to import album: {str(e)}"
+            )
+
     async def get_by_id(self, id: str) -> Optional[Album]:
         try:
             django_album = await self.model.objects.aget(spotify_gid=id)

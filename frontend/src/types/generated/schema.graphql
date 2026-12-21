@@ -96,6 +96,7 @@ type CatalogSearchAlbum {
   totalTracks: Int!
   inLibrary: Boolean!
   localId: Int
+  provider: String!
 }
 
 type CatalogSearchArtist {
@@ -105,6 +106,7 @@ type CatalogSearchArtist {
   externalUrl: String
   inLibrary: Boolean!
   localId: Int
+  provider: String!
   trackingTier: Int!
 }
 
@@ -125,6 +127,7 @@ type CatalogSearchTrack {
   durationMs: Int!
   inLibrary: Boolean!
   localId: Int
+  provider: String!
 }
 
 type CookieUploadResult {
@@ -318,8 +321,8 @@ type MetricTimePoint {
 
 type Mutation {
   linkArtistToDeezer(artistId: Int!, deezerId: Int!): MutationResult!
-  importArtist(deezerId: Int!, name: String!): MutationResult!
-  importAlbum(deezerId: Int!): MutationResult!
+  importArtist(name: String!, deezerId: Int = null, youtubeId: String = null): MutationResult!
+  importAlbum(deezerId: Int = null, youtubeId: String = null): MutationResult!
   trackArtist(artistId: Int!): MutationResult!
   untrackArtist(artistId: Int!): MutationResult!
   updateArtist(input: UpdateArtistInput!): Artist!

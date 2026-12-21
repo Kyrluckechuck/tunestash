@@ -322,10 +322,63 @@ def _get_fallback_order() -> list[str]:
     return list(order) if order else ["youtube"]
 
 
+def _deezer_outage_deferral(exc: BaseException) -> Any:
+    """A ``DownloadDeferred`` when ``exc`` is a Deezer outage, else None.
+
+    An outage (rate limit, HTTP/transport failure, any API error other than
+    "no such object") says nothing about the catalog, so callers defer and
+    retry instead of recording a verdict. A definitive not-found is not an
+    outage.
+    """
+    import deezer.exceptions  # pylint: disable=import-error
+    import httpx
+
+    from src.providers.deezer import is_not_found
+    from src.providers.deezer_pacer import DeezerRateLimited
+
+    from .maintenance import DownloadDeferred
+
+    if is_not_found(exc) or not isinstance(
+        exc,
+        (DeezerRateLimited, deezer.exceptions.DeezerAPIException, httpx.HTTPError),
+    ):
+        return None
+    return DownloadDeferred(
+        "Deezer", [], int(getattr(exc, "retry_after_seconds", 0) or 0)
+    )
+
+
+def _confirmed_album_tracks(provider: Any, deezer_id: int) -> list[Any]:
+    """Track list for a Deezer album; ``[]`` only when Deezer says there are none.
+
+    Both an existing album with no tracks and a definitive not-found return
+    ``[]``. An outage raises ``DownloadDeferred`` and anything unexpected
+    propagates, so neither can look like "no tracks".
+    """
+    from src.providers.deezer import is_not_found
+
+    try:
+        return list(provider.get_album_tracks(deezer_id))
+    except Exception as exc:
+        if is_not_found(exc):
+            logger.info("Deezer reports album %s does not exist", deezer_id)
+            return []
+        deferral = _deezer_outage_deferral(exc)
+        if deferral is not None:
+            logger.warning(
+                "Deezer unavailable fetching tracks for album %s (%s); deferring",
+                deezer_id,
+                type(exc).__name__,
+            )
+            raise deferral from exc
+        raise
+
+
 def _resolve_album_to_deezer(album: Album) -> Optional[int]:
     """Search Deezer for an album that only has a Spotify ID.
 
-    Returns deezer_id if a confident match is found, else None.
+    Returns deezer_id if a confident match is found, else None. A Deezer
+    outage raises ``DownloadDeferred`` instead of reading as "no match".
     """
     from src.providers.deezer import DeezerMetadataProvider
 
@@ -335,7 +388,9 @@ def _resolve_album_to_deezer(album: Album) -> Optional[int]:
 
     try:
         provider = DeezerMetadataProvider()
-        results = provider.search_albums(f"{artist_name} {album.name}", limit=5)
+        results = provider.search_albums(
+            f"{artist_name} {album.name}", limit=5, raise_errors=True
+        )
         norm_album = normalize_name(album.name)
         norm_artist = normalize_name(artist_name)
         for result in results:
@@ -346,6 +401,9 @@ def _resolve_album_to_deezer(album: Album) -> Optional[int]:
             ):
                 return result.deezer_id
     except Exception as e:
+        deferral = _deezer_outage_deferral(e)
+        if deferral is not None:
+            raise deferral from e
         logger.debug("Deezer album search failed for '%s': %s", album.name, e)
 
     return None
@@ -357,6 +415,22 @@ class _AlbumMerged(Exception):
     def __init__(self, target: Album) -> None:
         self.target = target
         super().__init__(f"Merged into album id={target.id}")
+
+
+def _needs_deezer_resolution(album: Album) -> bool:
+    """A YouTube Music release id already identifies the track list.
+
+    With YouTube Music as the catalog Deezer is never consulted.
+    """
+    if album.deezer_id or album.youtube_id:
+        return False
+    return not _ytmusic_is_catalog()
+
+
+def _ytmusic_is_catalog() -> bool:
+    from src.app_settings.registry import get_setting_with_default
+
+    return get_setting_with_default("metadata_provider", "deezer") == "ytmusic"
 
 
 def _resolve_and_assign_deezer_id(album: Album) -> bool:
@@ -443,6 +517,7 @@ def download_missing_albums_for_artist(
     self: Any, artist_id: int, delay: int = 0
 ) -> None:
     # pylint: disable=too-many-return-statements,too-many-branches,too-many-statements,too-many-nested-blocks
+    from .maintenance import DownloadDeferred
 
     task_history = None
     try:
@@ -492,7 +567,7 @@ def download_missing_albums_for_artist(
         if missing_albums.count() > 0:
             albums_to_download = []
             for album in missing_albums.iterator():
-                if not album.deezer_id:
+                if _needs_deezer_resolution(album):
                     try:
                         if not _resolve_and_assign_deezer_id(album):
                             album.increment_failed_count(
@@ -527,7 +602,7 @@ def download_missing_albums_for_artist(
                         _download_deezer_album(dl_album, task_history)
                     except _AlbumMerged:
                         pass
-                    except TaskCancelledException:
+                    except (TaskCancelledException, DownloadDeferred):
                         raise
                     except Exception as e:
                         logger.error(f"Failed to download album '{dl_album.name}': {e}")
@@ -549,6 +624,10 @@ def download_missing_albums_for_artist(
 
     except (SpotifyRateLimitError, CeleryRetry, TaskCancelledException):
         raise
+    except DownloadDeferred as deferred:
+        # A Deezer outage is not a verdict on any album: leave failure state and
+        # last_downloaded_at untouched and retry the whole artist later.
+        _retry_when_rate_limited(self, deferred, task_history)
     except Exception as e:
         logger.error(
             "Error in download_missing_albums_for_artist: %s", e, exc_info=True
@@ -566,6 +645,8 @@ def download_single_album(self: Any, album_id: int) -> None:
     Resolves to Deezer if needed, then downloads via FallbackDownloader
     (YouTube/Tidal/Qobuz).
     """
+    from .maintenance import DownloadDeferred
+
     task_history = None
     try:
         try:
@@ -594,7 +675,7 @@ def download_single_album(self: Any, album_id: int) -> None:
             album.wanted = True
             album.save()
 
-        if not album.deezer_id:
+        if _needs_deezer_resolution(album):
             if not _resolve_and_assign_deezer_id(album):
                 album.increment_failed_count(AlbumFailureReason.TEMPORARY_ERROR)
                 msg = (
@@ -633,6 +714,8 @@ def download_single_album(self: Any, album_id: int) -> None:
         raise
     except TaskCancelledException:
         pass
+    except DownloadDeferred as deferred:
+        _retry_when_rate_limited(self, deferred, task_history)
     except ValueError as e:
         error_msg = f"{_content_unavailable_prefix(str(e))}{str(e)}"
         logger.warning(error_msg)
@@ -644,6 +727,35 @@ def download_single_album(self: Any, album_id: int) -> None:
         if task_history:
             complete_task(task_history, success=False, error_message=error_msg)
         raise
+
+
+def _ytmusic_album_tracks(
+    album: Album,
+) -> tuple[list[Any], Optional[str]]:
+    """Fetch tracks for an identified release; names cannot distinguish editions.
+
+    A failed read defers the download: it says nothing about the release.
+    """
+    from src.providers.ytmusic_metadata import YouTubeMusicMetadataProvider
+    from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
+
+    from .maintenance import DownloadDeferred
+
+    if not album.youtube_id:
+        return [], None
+    ytm = YouTubeMusicMetadataProvider(raise_errors=True)
+    try:
+        info, tracks = ytm.get_album_with_tracks(album.youtube_id)
+    except YouTubeMusicRateLimited:
+        raise
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.warning(
+            "YouTube Music unavailable for album %s (%s); deferring",
+            album.name,
+            type(exc).__name__,
+        )
+        raise DownloadDeferred("YouTube Music", [], 0) from exc
+    return tracks, info.image_url if info else None
 
 
 def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int, int]:
@@ -659,26 +771,36 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
     from downloader.providers.fallback import FallbackDownloader
 
     from src.providers.deezer import DeezerMetadataProvider
+    from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
 
-    if not album.deezer_id:
-        raise ValueError(f"Album {album.name} has no deezer_id and no spotify_uri")
+    from .maintenance import DownloadDeferred
 
-    update_task_progress(
-        task_history, 10.0, f"Fetching track listing from Deezer for {album.name}"
-    )
+    update_task_progress(task_history, 10.0, f"Fetching track listing for {album.name}")
     raise_if_cancelled(task_history)
 
     provider = DeezerMetadataProvider()
-    try:
-        deezer_tracks = provider.get_album_tracks(album.deezer_id)
-    except Exception as e:
-        logger.warning(
-            f"Deezer get_album_tracks failed for album '{album.name}' "
-            f"(deezer_id={album.deezer_id}): {e}"
-        )
-        deezer_tracks = []
+    tracks: list[Any] = []
+    source = "deezer"
+    deezer_outage = None
+    cover_url: Optional[str] = None
+    album_genres: tuple[str, ...] = ()
 
-    if not deezer_tracks:
+    ytmusic_catalog = _ytmusic_is_catalog()
+    # With YouTube Music as the catalog, Deezer is never asked: an album
+    # without a release id waits for linking instead.
+    use_deezer = bool(album.deezer_id) and not ytmusic_catalog
+    if use_deezer:
+        # An outage is not a catalog verdict: fall through to YouTube Music
+        # and defer only if that source has nothing either.
+        try:
+            tracks = _confirmed_album_tracks(provider, album.deezer_id)
+        except DownloadDeferred as deferral:
+            logger.warning(
+                "Deezer unavailable for album %s; trying YouTube Music", album.name
+            )
+            deezer_outage = deferral
+
+    if use_deezer and not tracks and not deezer_outage:
         old_deezer_id = album.deezer_id
         new_deezer_id = _resolve_album_to_deezer(album)
         if new_deezer_id and new_deezer_id != old_deezer_id:
@@ -706,45 +828,80 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
             )
             album.deezer_id = new_deezer_id
             album.save(update_fields=["deezer_id"])
-            try:
-                deezer_tracks = provider.get_album_tracks(new_deezer_id)
-            except Exception as e:
-                logger.warning(
-                    f"Retry get_album_tracks failed for {new_deezer_id}: {e}"
-                )
-                deezer_tracks = []
+            tracks = _confirmed_album_tracks(provider, new_deezer_id)
 
-    if not deezer_tracks:
-        album.increment_failed_count(AlbumFailureReason.DEEZER_NO_TRACKS)
-        raise ValueError(f"No tracks found on Deezer for album {album.deezer_id}")
+    if not tracks:
+        source = "ytmusic"
+        try:
+            tracks, cover_url = _ytmusic_album_tracks(album)
+        except YouTubeMusicRateLimited as exc:
+            raise DownloadDeferred(
+                "YouTube Music", [], int(getattr(exc, "retry_after_seconds", 0) or 0)
+            ) from exc
+        if not tracks:
+            source = "deezer"
+
+    if not tracks:
+        if deezer_outage is not None:
+            raise deezer_outage
+        if ytmusic_catalog and not album.youtube_id:
+            raise ValueError(
+                f"Album {album.name} is not linked to YouTube Music; run "
+                "'Link Tracked Artists to YouTube Music'"
+            )
+        if use_deezer:
+            album.increment_failed_count(AlbumFailureReason.DEEZER_NO_TRACKS)
+            raise ValueError(f"No tracks found on Deezer for album {album.deezer_id}")
+        raise ValueError(f"No tracks found for album {album.name}")
 
     update_task_progress(
         task_history,
         20.0,
-        f"Found {len(deezer_tracks)} tracks, creating song records",
+        f"Found {len(tracks)} tracks, creating song records",
     )
 
     album_artist_name = album.artist.name
 
-    album_data = provider.get_album(album.deezer_id)
-    cover_url = album_data.image_url if album_data else None
-    album_genres = tuple(album_data.genres) if album_data and album_data.genres else ()
+    if source == "deezer" and use_deezer:
+        try:
+            album_data = provider.get_album(album.deezer_id, raise_errors=True)
+        except Exception as exc:
+            # Nothing is written yet, so deferring costs nothing and avoids
+            # building songs without cover art or genres.
+            deferral = _deezer_outage_deferral(exc)
+            if deferral is not None:
+                raise deferral from exc
+            raise
+        cover_url = album_data.image_url if album_data else None
+        album_genres = (
+            tuple(album_data.genres) if album_data and album_data.genres else ()
+        )
 
     songs_to_download: list[tuple[Song, TrackMetadata]] = []
 
-    for track in deezer_tracks:
+    for track in tracks:
         raise_if_cancelled(task_history)
-        if not track.deezer_id:
-            continue
+        # A provider id must be a real string, never an incidental value.
+        raw_yt_id = getattr(track, "youtube_id", None)
+        yt_id = raw_yt_id if isinstance(raw_yt_id, str) else None
 
         # 1. Already on this album? Use it (idempotent re-download)
-        song = Song.objects.filter(deezer_id=track.deezer_id, album=album).first()
+        song = None
+        if track.deezer_id:
+            song = Song.objects.filter(deezer_id=track.deezer_id, album=album).first()
+        if not song and yt_id:
+            song = Song.objects.filter(youtube_id=yt_id, album=album).first()
 
-        # 2. Orphan with matching deezer_id? Adopt it
-        if not song:
+        # 2. Orphan with matching provider id? Adopt it
+        if not song and track.deezer_id:
             song = Song.objects.filter(
                 deezer_id=track.deezer_id, album__isnull=True
             ).first()
+            if song:
+                song.album = album
+                song.save(update_fields=["album_id"])
+        if not song and yt_id:
+            song = Song.objects.filter(youtube_id=yt_id, album__isnull=True).first()
             if song:
                 song.album = album
                 song.save(update_fields=["album_id"])
@@ -786,6 +943,9 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
             if song is None:
                 # No source-confirmed lead: never fall back to album.artist.
                 continue
+            if yt_id and not song.youtube_id:
+                song.youtube_id = yt_id
+                song.save(update_fields=["youtube_id"])
         elif song.pk is not None:
             # Reused rows refresh credits only from a complete source payload;
             # a failed lookup leaves the existing identity untouched.
@@ -808,7 +968,7 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
             isrc=track.isrc,
             alternate_isrcs=tuple(song.alternate_isrcs or ()),
             track_number=track.track_number,
-            total_tracks=len(deezer_tracks),
+            total_tracks=len(tracks),
             disc_number=track.disc_number,
             cover_url=cover_url,
             genres=album_genres,
@@ -1280,6 +1440,7 @@ def download_extra_album_types_for_artist(
     self: Any, artist_id: int, task_id: Optional[str] = None
 ) -> None:
     # pylint: disable=too-many-branches,too-many-statements
+    from .maintenance import DownloadDeferred
 
     # Check authentication before proceeding with any DB queries
     require_download_capability()
@@ -1324,7 +1485,7 @@ def download_extra_album_types_for_artist(
     try:
         albums_to_download = []
         for album in missing_albums.iterator():
-            if not album.deezer_id:
+            if _needs_deezer_resolution(album):
                 try:
                     if not _resolve_and_assign_deezer_id(album):
                         album.increment_failed_count(AlbumFailureReason.TEMPORARY_ERROR)
@@ -1346,7 +1507,7 @@ def download_extra_album_types_for_artist(
                     _download_deezer_album(dl_album, task_history)
                 except _AlbumMerged:
                     pass
-                except TaskCancelledException:
+                except (TaskCancelledException, DownloadDeferred):
                     raise
                 except Exception as e:
                     logger.error(
@@ -1358,6 +1519,10 @@ def download_extra_album_types_for_artist(
         complete_task(task_history, success=True)
     except TaskCancelledException:
         pass
+    except CeleryRetry:
+        raise
+    except DownloadDeferred as deferred:
+        _retry_when_rate_limited(self, deferred, task_history)
     except Exception as e:
         logger.error(f"Error downloading extra album types for artist {artist_id}: {e}")
         if task_history:
@@ -1371,6 +1536,8 @@ def download_album_by_spotify_id(self: Any, spotify_album_id: str) -> None:
 
     Looks up the album in the database and resolves to Deezer if needed.
     """
+    from .maintenance import DownloadDeferred
+
     task_history = None
     try:
         task_history = create_task_history(
@@ -1400,7 +1567,7 @@ def download_album_by_spotify_id(self: Any, spotify_album_id: str) -> None:
             album.wanted = True
             album.save()
 
-        if not album.deezer_id:
+        if _needs_deezer_resolution(album):
             if not _resolve_and_assign_deezer_id(album):
                 album.increment_failed_count(AlbumFailureReason.TEMPORARY_ERROR)
                 raise ValueError(f"Album '{album.name}' not found on Deezer")
@@ -1423,6 +1590,8 @@ def download_album_by_spotify_id(self: Any, spotify_album_id: str) -> None:
         raise
     except TaskCancelledException:
         pass
+    except DownloadDeferred as deferred:
+        _retry_when_rate_limited(self, deferred, task_history)
     except ValueError as e:
         error_msg = f"{_content_unavailable_prefix(str(e))}{str(e)}"
         logger.warning(error_msg)
@@ -1443,6 +1612,8 @@ def download_album_by_deezer_id(self: Any, deezer_album_id: int) -> None:
     Fetches album metadata from Deezer if needed, creates/gets the album
     in the database, and downloads via fallback providers.
     """
+    from .maintenance import DownloadDeferred
+
     task_history = None
     try:
         from src.providers.deezer import DeezerMetadataProvider
@@ -1471,7 +1642,13 @@ def download_album_by_deezer_id(self: Any, deezer_album_id: int) -> None:
             )
 
             provider = DeezerMetadataProvider()
-            album_data = provider.get_album(deezer_album_id)
+            try:
+                album_data = provider.get_album(deezer_album_id, raise_errors=True)
+            except Exception as exc:
+                deferral = _deezer_outage_deferral(exc)
+                if deferral is not None:
+                    raise deferral from exc
+                raise
             if not album_data:
                 raise ValueError(f"Album {deezer_album_id} not found on Deezer")
 
@@ -1528,6 +1705,10 @@ def download_album_by_deezer_id(self: Any, deezer_album_id: int) -> None:
             )
     except TaskCancelledException:
         pass
+    except CeleryRetry:
+        raise
+    except DownloadDeferred as deferred:
+        _retry_when_rate_limited(self, deferred, task_history)
     except Exception as e:
         error_msg = f"Error downloading Deezer album {deezer_album_id}: {str(e)}"
         logger.error(error_msg)
@@ -1698,8 +1879,10 @@ def download_deezer_track(self: Any, song_id: int, interactive: bool = False) ->
             task_history, 0.0, f"Starting Deezer download for: {song.name}"
         )
 
-        if not song.deezer_id:
-            raise ValueError(f"Song {song_id} ({song.name}) has no deezer_id")
+        if not song.deezer_id and not song.youtube_id:
+            raise ValueError(
+                f"Song {song_id} ({song.name}) has no deezer_id or youtube_id"
+            )
 
         require_download_capability(task_history)
 

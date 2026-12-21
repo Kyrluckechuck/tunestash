@@ -7,6 +7,7 @@ query CatalogSearch($query: String!, $types: [String!], $limit: Int) {
       externalUrl
       inLibrary
       localId
+      provider
       trackingTier
     }
     albums {
@@ -21,6 +22,7 @@ query CatalogSearch($query: String!, $types: [String!], $limit: Int) {
       totalTracks
       inLibrary
       localId
+      provider
     }
     tracks {
       providerId
@@ -33,12 +35,13 @@ query CatalogSearch($query: String!, $types: [String!], $limit: Int) {
       durationMs
       inLibrary
       localId
+      provider
     }
   }
 }
 
-mutation ImportArtist($deezerId: Int!, $name: String!) {
-  importArtist(deezerId: $deezerId, name: $name) {
+mutation ImportArtist($deezerId: Int, $youtubeId: String, $name: String!) {
+  importArtist(deezerId: $deezerId, youtubeId: $youtubeId, name: $name) {
     success
     message
     artist {
@@ -49,8 +52,8 @@ mutation ImportArtist($deezerId: Int!, $name: String!) {
   }
 }
 
-mutation ImportAlbum($deezerId: Int!) {
-  importAlbum(deezerId: $deezerId) {
+mutation ImportAlbum($deezerId: Int, $youtubeId: String) {
+  importAlbum(deezerId: $deezerId, youtubeId: $youtubeId) {
     success
     message
   }

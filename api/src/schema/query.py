@@ -448,7 +448,7 @@ class Query:  # pylint: disable=too-many-public-methods
         limit: Optional[int] = 10,
     ) -> CatalogSearchResults:
         """
-        Search for artists, albums, and tracks via Deezer.
+        Search for artists, albums, and tracks in the configured catalog.
 
         Results include an 'in_library' flag to indicate if items already exist locally.
 
@@ -473,6 +473,7 @@ class Query:  # pylint: disable=too-many-public-methods
                     external_url=a.external_url,
                     in_library=a.in_library,
                     local_id=a.local_id,
+                    provider=a.provider,
                     tracking_tier=a.tracking_tier,
                 )
                 for a in results.artists
@@ -490,6 +491,7 @@ class Query:  # pylint: disable=too-many-public-methods
                     total_tracks=a.total_tracks,
                     in_library=a.in_library,
                     local_id=a.local_id,
+                    provider=a.provider,
                 )
                 for a in results.albums
             ],
@@ -505,6 +507,7 @@ class Query:  # pylint: disable=too-many-public-methods
                     duration_ms=t.duration_ms,
                     in_library=t.in_library,
                     local_id=t.local_id,
+                    provider=t.provider,
                 )
                 for t in results.tracks
             ],

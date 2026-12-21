@@ -1,0 +1,318 @@
+"""YouTube Music artist linking, album discovery and scan cadence."""
+
+import unicodedata
+from datetime import timedelta
+from typing import Any, Optional
+
+from django.db.models import Q, QuerySet
+from django.utils import timezone
+
+from celery_app import app as celery_app
+
+from ..models import Album, Artist, TaskHistory, TrackingTier
+from .core import logger, normalize_name, raise_if_cancelled, update_task_progress
+
+# Favourites are re-checked daily, other tracked artists a couple of times a
+# week; YouTube Music has no published quota, so the load is kept modest.
+FAVOURITE_SCAN_INTERVAL = timedelta(hours=20)
+TRACKED_SCAN_INTERVAL = timedelta(days=3)
+_DISCOGRAPHY_LIMIT = 200
+
+
+# Letters NFKD does not decompose; channel names often drop them (Wølf/Wolf).
+_FOLD = str.maketrans({"ø": "o", "Ø": "o", "æ": "ae", "Æ": "ae", "ß": "ss", "đ": "d"})
+
+
+def _key(name: str) -> str:
+    """Normalized name with diacritics removed, for cross-catalog matching."""
+    decomposed = unicodedata.normalize("NFKD", (name or "").translate(_FOLD))
+    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return normalize_name(stripped)
+
+
+def ytmusic_artists_due(sync_all: bool) -> QuerySet[Artist]:
+    """Tracked artists whose YouTube Music check is due, stalest first."""
+    now = timezone.now()
+    favourites_due = Q(tracking_tier=TrackingTier.FAVOURITE) & (
+        Q(last_synced_at__isnull=True)
+        | Q(last_synced_at__lt=now - FAVOURITE_SCAN_INTERVAL)
+    )
+    if sync_all:
+        tracked_due = Q(tracking_tier=TrackingTier.TRACKED) & (
+            Q(last_synced_at__isnull=True)
+            | Q(last_synced_at__lt=now - TRACKED_SCAN_INTERVAL)
+        )
+        condition = favourites_due | tracked_due
+    else:
+        condition = favourites_due
+    return Artist.objects.filter(condition).order_by("last_synced_at", "id")
+
+
+def link_artist_to_ytmusic(artist: Artist, provider: Any) -> bool:
+    """Attach a YouTube Music channel id backed by a shared release title.
+
+    A same-name channel alone may be a namesake; exactly one candidate must
+    list a release whose title this artist already has.
+    """
+    from ..artist_credits import _attach_id
+
+    local_titles = {
+        _key(n)
+        for n in Album.objects.filter(artist=artist).values_list("name", flat=True)
+    }
+    if not local_titles:
+        return False
+    wanted = _key(artist.name)
+    confirmed: list[str] = []
+    for candidate in provider.search_artists(artist.name, limit=3):
+        channel = candidate.youtube_id
+        if not channel or _key(candidate.name) != wanted:
+            continue
+        releases = provider.get_artist_albums(channel, limit=_DISCOGRAPHY_LIMIT)
+        if any(_key(r.name) in local_titles for r in releases):
+            confirmed.append(channel)
+    if len(confirmed) != 1:
+        if len(confirmed) > 1:
+            logger.info(
+                "YouTube Music link for '%s' (id=%d) ambiguous: %s",
+                artist.name,
+                artist.id,
+                confirmed,
+            )
+        return False
+    if Artist.objects.filter(youtube_id=confirmed[0]).exclude(pk=artist.pk).exists():
+        return False
+    if not _attach_id(artist, "youtube_id", confirmed[0]):
+        return False
+    artist.youtube_id = confirmed[0]
+    return True
+
+
+def import_ytmusic_artist(youtube_id: str, name: str) -> tuple[Artist, str]:
+    """Track the artist behind a YouTube Music channel the user picked.
+
+    The channel id is the identity; a same-name row without it may be a
+    namesake, so it is never adopted by name.
+    """
+    from .. import helpers
+
+    artist = Artist.objects.filter(youtube_id=youtube_id).first()
+    created = artist is None
+    if artist is None:
+        artist = Artist.objects.create(
+            name=name, youtube_id=youtube_id, tracking_tier=TrackingTier.TRACKED
+        )
+    elif artist.tracking_tier < TrackingTier.TRACKED:
+        artist.tracking_tier = TrackingTier.TRACKED
+        artist.save(update_fields=["tracking_tier"])
+    helpers.enqueue_fetch_all_albums_for_artist(artist.id)
+    verb = "Imported and tracking" if created else "Now tracking"
+    return artist, f'{verb} "{artist.name}"'
+
+
+def import_ytmusic_album(youtube_id: str) -> tuple[Optional[Album], str]:
+    """Mark a YouTube Music release wanted, creating it when it is new.
+
+    A same-titled local album is reused only when it is the artist's single
+    album of that title; with several, the release cannot be told apart.
+    """
+    from src.providers.ytmusic_metadata import YouTubeMusicMetadataProvider
+
+    existing = Album.objects.filter(youtube_id=youtube_id).first()
+    if existing is None:
+        data = YouTubeMusicMetadataProvider(raise_errors=True).get_album(youtube_id)
+        if data is None:
+            return None, "Album not found on YouTube Music"
+        artist = None
+        if data.artist_youtube_id:
+            artist = Artist.objects.filter(youtube_id=data.artist_youtube_id).first()
+            if artist is None:
+                artist = Artist.objects.create(
+                    name=data.artist_name or "Unknown Artist",
+                    youtube_id=data.artist_youtube_id,
+                )
+        if artist is None:
+            return None, "Album has no artist on YouTube Music"
+        title = normalize_name(data.name)
+        # An album holding another release id is a proven different release.
+        unlinked = [
+            a
+            for a in Album.objects.filter(artist=artist, youtube_id__isnull=True)
+            if normalize_name(a.name) == title
+        ]
+        refusal = (
+            f'Not imported: "{data.name}" matches an existing album that could '
+            "not be verified as the same or a different release"
+        )
+        if len(unlinked) > 1:
+            return None, refusal
+        if unlinked:
+            existing = unlinked[0]
+            if (
+                existing.total_tracks
+                and data.total_tracks
+                and existing.total_tracks != data.total_tracks
+            ):
+                return None, refusal
+            existing.youtube_id = youtube_id
+            existing.save(update_fields=["youtube_id"])
+        else:
+            album = Album.objects.create(
+                name=data.name,
+                youtube_id=youtube_id,
+                artist=artist,
+                spotify_uri="",
+                total_tracks=data.total_tracks or 0,
+                album_type=data.album_type,
+                album_group=data.album_group or data.album_type,
+                wanted=True,
+            )
+            return album, f'Imported "{data.name}" by {artist.name}'
+    if not existing.wanted:
+        existing.wanted = True
+        existing.save(update_fields=["wanted"])
+    return existing, f'Album "{existing.name}" marked as wanted'
+
+
+@celery_app.task(
+    bind=True, name="library_manager.tasks.link_tracked_artists_to_ytmusic"
+)
+def link_tracked_artists_to_ytmusic(
+    self: Any, after_id: int = 0, batch_size: int = 25
+) -> None:
+    """Pre-link tracked artists and their albums to YouTube Music ids.
+
+    Run before switching the catalog so downloads and scans need no Deezer
+    lookups. Chains itself in batches; a rate limit retries the same batch.
+    """
+    from src.providers.ytmusic_metadata import YouTubeMusicMetadataProvider
+    from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
+
+    provider = YouTubeMusicMetadataProvider(raise_errors=True)
+    batch = list(
+        Artist.objects.filter(
+            tracking_tier__gte=TrackingTier.TRACKED, id__gt=after_id
+        ).order_by("id")[:batch_size]
+    )
+    if not batch:
+        logger.info("[YTM LINK] All tracked artists processed")
+        return
+    linked_artists = linked_albums = 0
+    cursor = after_id
+    for artist in batch:
+        try:
+            if not artist.youtube_id and link_artist_to_ytmusic(artist, provider):
+                linked_artists += 1
+            if artist.youtube_id:
+                releases = provider.get_artist_albums(
+                    artist.youtube_id, limit=_DISCOGRAPHY_LIMIT
+                )
+                linked_albums += _link_existing_release_ids(artist, releases)
+        except YouTubeMusicRateLimited as exc:
+            self.apply_async(
+                kwargs={"after_id": cursor, "batch_size": batch_size},
+                countdown=max(exc.retry_after_seconds, 30),
+            )
+            return
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.warning("[YTM LINK] %s failed: %s", artist.name, exc)
+        cursor = artist.id
+    logger.info(
+        "[YTM LINK] Through artist id %d: %d artists, %d albums linked",
+        cursor,
+        linked_artists,
+        linked_albums,
+    )
+    self.apply_async(kwargs={"after_id": cursor, "batch_size": batch_size}, countdown=5)
+
+
+def _link_existing_release_ids(artist: Artist, releases: list[Any]) -> int:
+    """Give existing albums their YouTube Music release id.
+
+    Only a title unique on both sides links, and a known track count must
+    agree; anything else may be another edition and stays unlinked.
+    """
+    remote: dict[str, list[Any]] = {}
+    for release in releases:
+        remote.setdefault(normalize_name(release.name), []).append(release)
+    local: dict[str, list[Album]] = {}
+    for album in Album.objects.filter(artist=artist):
+        local.setdefault(normalize_name(album.name), []).append(album)
+
+    linked = 0
+    for title, albums in local.items():
+        matches = remote.get(title, [])
+        if len(albums) != 1 or len(matches) != 1:
+            continue
+        album, release = albums[0], matches[0]
+        if album.youtube_id or not release.youtube_id:
+            continue
+        if album.total_tracks and release.total_tracks:
+            if album.total_tracks != release.total_tracks:
+                continue
+        if Album.objects.filter(youtube_id=release.youtube_id).exists():
+            continue
+        album.youtube_id = release.youtube_id
+        album.save(update_fields=["youtube_id"])
+        linked += 1
+    return linked
+
+
+def _fetch_albums_via_ytmusic(
+    artist: Artist, task_history: Optional[TaskHistory] = None
+) -> tuple[int, int]:
+    """Fetch an artist's releases from YouTube Music and create/link records.
+
+    A browse id is an exact release identity. A new title becomes a new
+    album; a title the artist already has is never duplicated.
+
+    Returns:
+        (created_count, linked_count) tuple.
+    """
+    from src.providers.ytmusic_metadata import YouTubeMusicMetadataProvider
+
+    if not artist.youtube_id:
+        return 0, 0
+    if task_history:
+        raise_if_cancelled(task_history)
+
+    provider = YouTubeMusicMetadataProvider(raise_errors=True)
+    albums = provider.get_artist_albums(artist.youtube_id, limit=_DISCOGRAPHY_LIMIT)
+
+    if task_history:
+        update_task_progress(
+            task_history,
+            50.0,
+            f"Found {len(albums)} albums, processing...",
+        )
+
+    linked_count = _link_existing_release_ids(artist, albums)
+    known_titles = {
+        normalize_name(n)
+        for n in Album.objects.filter(artist=artist).values_list("name", flat=True)
+    }
+    created_count = 0
+    for album_data in albums:
+        if task_history:
+            raise_if_cancelled(task_history)
+        if not album_data.youtube_id:
+            continue
+        if Album.objects.filter(youtube_id=album_data.youtube_id).exists():
+            continue
+        title = normalize_name(album_data.name)
+        if title in known_titles:
+            continue
+        Album.objects.create(
+            name=album_data.name,
+            youtube_id=album_data.youtube_id,
+            artist=artist,
+            spotify_uri="",
+            total_tracks=album_data.total_tracks or 0,
+            album_type=album_data.album_type,
+            album_group=album_data.album_group or album_data.album_type,
+            wanted=True,
+        )
+        known_titles.add(title)
+        created_count += 1
+
+    return created_count, linked_count

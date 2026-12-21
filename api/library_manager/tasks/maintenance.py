@@ -31,9 +31,31 @@ from .download import (
 )
 
 
+def _ytmusic_is_catalog() -> bool:
+    from src.app_settings.registry import get_setting_with_default
+
+    return get_setting_with_default("metadata_provider", "deezer") == "ytmusic"
+
+
+def _ytmusic_duration_ms(song: Song) -> int:
+    """Duration of the song's own YouTube Music video; 0 when unknown."""
+    if not song.youtube_id:
+        return 0
+    from src.providers.ytmusic_metadata import YouTubeMusicMetadataProvider
+
+    try:
+        track = YouTubeMusicMetadataProvider().get_track(song.youtube_id)
+    except Exception as exc:  # pylint: disable=broad-except
+        if _is_rate_limit_error(exc):
+            raise
+        logger.warning("Song %s: YouTube Music lookup failed (%s)", song.id, exc)
+        return 0
+    return track.duration_ms if track and track.duration_ms else 0
+
+
 def _try_resolve_to_deezer(song: Song) -> None:
     """Attempt to link a song to Deezer before downloading, for richer metadata."""
-    if song.deezer_id:
+    if song.deezer_id or _ytmusic_is_catalog():
         return
 
     from src.providers.deezer import DeezerMetadataProvider
@@ -45,7 +67,7 @@ def _try_resolve_to_deezer(song: Song) -> None:
     # track on this song's own release may be linked.
     if song.isrc:
         try:
-            result = provider.get_track_by_isrc(song.isrc)
+            result = provider.get_track_by_isrc(song.isrc, raise_errors=True)
             candidate = (
                 result.deezer_id
                 if result and result.deezer_id and fits_release(song, result)
@@ -128,21 +150,33 @@ class DownloadDeferred(Exception):
 
 
 def _is_rate_limit_error(exc: BaseException) -> bool:
-    """True for Deezer/Spotify pacing or quota errors that should defer work."""
+    """True for provider pacing or quota errors that should defer work."""
     from downloader.spotify_gate import SpotifyGateError
     from downloader.spotipy_tasks import SpotifyRateLimitError
 
     from src.providers.deezer_pacer import DeezerRateLimited
+    from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
 
     return (
-        isinstance(exc, (DeezerRateLimited, SpotifyGateError, SpotifyRateLimitError))
+        isinstance(
+            exc,
+            (
+                DeezerRateLimited,
+                SpotifyGateError,
+                SpotifyRateLimitError,
+                YouTubeMusicRateLimited,
+            ),
+        )
         or getattr(exc, "http_status", None) == 429
     )
 
 
 def _rate_limit_source(exc: BaseException) -> str:
     from src.providers.deezer_pacer import DeezerRateLimited
+    from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
 
+    if isinstance(exc, YouTubeMusicRateLimited):
+        return "YouTube Music"
     return "Deezer" if isinstance(exc, DeezerRateLimited) else "Spotify"
 
 
@@ -242,8 +276,13 @@ def _build_track_metadata(
     isrc = song.isrc
     genres: tuple[str, ...] = ()
 
+    ytmusic_catalog = _ytmusic_is_catalog()
+    if ytmusic_catalog and not spotify_duration_ms:
+        # The catalog duration takes the slot Deezer fills in Deezer mode.
+        deezer_duration_ms = _ytmusic_duration_ms(song)
+
     # Enrich from Deezer API for missing fields
-    if song.deezer_id or album_deezer_id:
+    if (song.deezer_id or album_deezer_id) and not ytmusic_catalog:
         try:
             from src.providers.deezer import DeezerMetadataProvider
 
@@ -1195,8 +1234,9 @@ def backfill_album_tracks(
     """
     from django.db.models import Count, F
 
-    from src.providers.deezer import DeezerMetadataProvider
+    from src.providers.deezer import DeezerMetadataProvider, is_not_found
 
+    from ..models import AlbumFailureReason
     from .migration import _link_or_create_song
 
     task_history = create_task_history(
@@ -1214,6 +1254,7 @@ def backfill_album_tracks(
                 deezer_id__isnull=False,
                 id__gt=last_album_id,
                 spotify_gid__isnull=True,
+                unavailable=False,
             )
             .annotate(song_count=Count("songs"))
             .filter(song_count__lt=F("total_tracks"))
@@ -1233,6 +1274,7 @@ def backfill_album_tracks(
                 deezer_id__isnull=False,
                 id__gt=last_album_id,
                 spotify_gid__isnull=True,
+                unavailable=False,
             )
             .annotate(song_count=Count("songs"))
             .filter(song_count__lt=F("total_tracks"))
@@ -1252,38 +1294,41 @@ def backfill_album_tracks(
         songs_created = 0
         max_album_id = albums[-1].id
 
+        flagged_audit: list[str] = []
+
+        def flag_unavailable(album: Album, why: str) -> None:
+            # Reversible (clear_failure_state): a deletion could not be undone
+            # if Deezer's answer later turns out to have been wrong.
+            album.increment_failed_count(AlbumFailureReason.DEEZER_NO_TRACKS)
+            entry = (
+                f"Flagged album unavailable (not deleted): id={album.id} "
+                f"'{album.name}' deezer_id={album.deezer_id}: {why}"
+            )
+            logger.info(entry)
+            flagged_audit.append(entry)
+            task_history.add_log_message(entry, max_logs=len(albums) + 50)
+
         for idx, album in enumerate(albums):
             try:
                 deezer_tracks = provider.get_album_tracks(album.deezer_id)
             except Exception as e:
+                # An outage (rate limit, HTTP error, anything unexpected) says
+                # nothing about the album, so it is never grounds to remove or
+                # flag it. Only Deezer's definitive "no such album" counts.
+                if is_not_found(e):
+                    albums_empty += 1
+                    if not Song.objects.filter(album=album).exists():
+                        flag_unavailable(album, "Deezer reports it does not exist")
+                    continue
                 logger.debug(
                     f"backfill_album_tracks: failed for '{album.name}' "
                     f"(deezer_id={album.deezer_id}): {e}"
                 )
                 albums_errored += 1
-                # API error + no songs = album likely removed from Deezer.
-                # Delete it rather than leaving a dead shell.
-                if Song.objects.filter(album=album).count() == 0:
-                    logger.info(
-                        "Deleting dead album '%s' (deezer_id=%d): "
-                        "API error and 0 songs",
-                        album.name,
-                        album.deezer_id,
-                    )
-                    album.delete()
                 continue
 
             if not deezer_tracks:
                 albums_empty += 1
-                # Deezer returned empty track list + no songs in DB = dead album
-                if Song.objects.filter(album=album).count() == 0:
-                    logger.info(
-                        "Deleting empty album '%s' (deezer_id=%d): "
-                        "0 tracks on Deezer and 0 songs in DB",
-                        album.name,
-                        album.deezer_id,
-                    )
-                    album.delete()
                 continue
 
             # Update total_tracks from actual count
@@ -1320,7 +1365,8 @@ def backfill_album_tracks(
         summary = (
             f"Backfilled {len(albums)} albums: "
             f"{albums_filled} filled ({songs_created} songs), "
-            f"{albums_empty} empty on Deezer, {albums_errored} API errors"
+            f"{albums_empty} empty on Deezer ({len(flagged_audit)} flagged "
+            f"unavailable, none deleted), {albums_errored} API errors"
         )
         logger.info(summary)
         update_task_progress(task_history, 100.0, summary)
@@ -1332,6 +1378,7 @@ def backfill_album_tracks(
                 deezer_id__isnull=False,
                 id__gt=max_album_id,
                 spotify_gid__isnull=True,
+                unavailable=False,
             )
             .annotate(song_count=Count("songs"))
             .filter(song_count__lt=F("total_tracks"))

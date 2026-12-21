@@ -31,6 +31,7 @@ class AlbumResult:
     album_type: str | None = None
     album_group: str | None = None
     artist_deezer_id: int | None = None
+    artist_youtube_id: str | None = None
     label: str | None = None
     genres: list[str] = field(default_factory=list)
 
@@ -43,6 +44,7 @@ class ArtistCredit:
     deezer_id: int | None = None
     role: str = "main"
     gid: str | None = None
+    youtube_id: str | None = None
 
 
 @dataclass

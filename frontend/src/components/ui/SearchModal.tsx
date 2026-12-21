@@ -11,6 +11,12 @@ import {
 } from '../../types/generated/graphql';
 import { useToast } from './useToast';
 
+// Catalog results carry the id of the provider that produced them.
+const catalogIdVariables = (provider: string, providerId: string) =>
+  provider === 'ytmusic'
+    ? { youtubeId: providerId }
+    : { deezerId: parseInt(providerId, 10) };
+
 interface SearchModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -147,6 +153,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
 
   const handleTrackArtist = useCallback(
     async (
+      provider: string,
       providerId: string,
       localId: number | null,
       name: string,
@@ -163,7 +170,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
         } else {
           const result = await importArtist({
             variables: {
-              deezerId: parseInt(providerId, 10),
+              ...catalogIdVariables(provider, providerId),
               name,
             },
             refetchQueries: getSearchRefetchQueries(),
@@ -207,11 +214,11 @@ export const SearchModal: React.FC<SearchModalProps> = ({
   );
 
   const handleImportAlbum = useCallback(
-    async (providerId: string, name: string) => {
+    async (provider: string, providerId: string, name: string) => {
       startLoading(providerId);
       try {
         const result = await importAlbum({
-          variables: { deezerId: parseInt(providerId, 10) },
+          variables: catalogIdVariables(provider, providerId),
           refetchQueries: getSearchRefetchQueries(),
         });
         if (result.data?.importAlbum?.success) {
@@ -400,6 +407,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                         artist={artist}
                         onTrack={() =>
                           handleTrackArtist(
+                            artist.provider,
                             artist.providerId,
                             artist.localId ?? null,
                             artist.name,
@@ -436,7 +444,11 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                         key={album.providerId}
                         album={album}
                         onImport={() =>
-                          handleImportAlbum(album.providerId, album.name)
+                          handleImportAlbum(
+                            album.provider,
+                            album.providerId,
+                            album.name
+                          )
                         }
                         isLoading={loadingIds.has(album.providerId)}
                       />

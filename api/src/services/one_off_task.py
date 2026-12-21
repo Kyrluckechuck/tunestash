@@ -36,12 +36,26 @@ class OneOffTaskService:
             backfill_song_isrc,
             cleanup_appears_on_albums,
             cleanup_orphaned_albums,
+            link_tracked_artists_to_ytmusic,
             merge_duplicate_songs,
             repair_misassigned_songs,
             resolve_all_artists_to_deezer,
             retry_failed_external_mappings,
             send_test_notification,
             upgrade_low_quality_songs,
+        )
+
+        self._tasks["link_tracked_artists_to_ytmusic"] = OneOffTaskDefinition(
+            id="link_tracked_artists_to_ytmusic",
+            name="Link Tracked Artists to YouTube Music",
+            description=(
+                "Attach YouTube Music channel and release ids to tracked artists "
+                "and their albums, so the YouTube Music catalog needs no Deezer "
+                "lookups. Links only with a shared release title; same-titled "
+                "editions stay unlinked. Chains in batches of 25 artists."
+            ),
+            category="data-migration",
+            task_func=link_tracked_artists_to_ytmusic,
         )
 
         self._tasks["backfill_song_isrc"] = OneOffTaskDefinition(

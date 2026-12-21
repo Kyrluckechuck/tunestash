@@ -122,6 +122,18 @@ SETTINGS_REGISTRY: dict[str, dict[str, Any]] = {
         "description": "Spotify Developer App client secret for OAuth.",
     },
     # ── Downloads ─────────────────────────────────────────────────────────
+    "metadata_provider": {
+        "default": "deezer",
+        "type": TYPE_STRING,
+        "category": CAT_DOWNLOADS,
+        "label": "Metadata Provider",
+        "description": (
+            "Catalog source for search, imports, album track lists and "
+            "release discovery. Deezer's public API is scheduled to end in "
+            "January 2027; YouTube Music uses the same account as downloads."
+        ),
+        "options": ["deezer", "ytmusic"],
+    },
     "download_provider_order": {
         "default": ["youtube"],
         "type": TYPE_LIST,
@@ -198,7 +210,8 @@ SETTINGS_REGISTRY: dict[str, dict[str, Any]] = {
         "label": "New Releases Genre IDs",
         "description": (
             "Deezer editorial genre IDs to scan for tracked artist releases. "
-            "0 = All genres. See https://api.deezer.com/editorial for IDs."
+            "0 = All genres. See https://api.deezer.com/editorial for IDs. "
+            "Deezer only: with YouTube Music, Explore's new releases are used."
         ),
     },
     # ── Lyrics & Media ────────────────────────────────────────────────────

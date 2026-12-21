@@ -373,7 +373,7 @@ class SystemHealth:
 
 
 # Catalog Search Result Types
-# These represent search results from Deezer's API (not our local database)
+# Search results from the configured catalog provider (not our local database)
 
 
 @strawberry.type
@@ -386,6 +386,7 @@ class CatalogSearchArtist:
     external_url: Optional[str]
     in_library: bool
     local_id: Optional[int]
+    provider: str = "deezer"
     tracking_tier: int
 
 
@@ -404,6 +405,7 @@ class CatalogSearchAlbum:
     total_tracks: int
     in_library: bool
     local_id: Optional[int]
+    provider: str = "deezer"
 
 
 @strawberry.type
@@ -420,6 +422,7 @@ class CatalogSearchTrack:
     duration_ms: int
     in_library: bool
     local_id: Optional[int]
+    provider: str = "deezer"
 
 
 @strawberry.type

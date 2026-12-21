@@ -31,6 +31,7 @@ from .artist_aliases import (
     DEEZER,
     PROVIDER_BY_FIELD,
     SPOTIFY,
+    YOUTUBE,
     alias_owner_id,
     find_artist,
     lock_aliases_shared,
@@ -77,13 +78,19 @@ def is_ambiguous_artist_name(name: str) -> bool:
     return Artist.objects.filter(name__iexact=clean).count() > 1
 
 
-def _find_by_ids(deezer_id: int | None, gid: str | None) -> Optional[Artist]:
+def _find_by_ids(
+    deezer_id: int | None, gid: str | None, youtube_id: str | None = None
+) -> Optional[Artist]:
     if deezer_id:
         existing = find_artist(DEEZER, deezer_id)
         if existing:
             return existing
     if gid:
-        return find_artist(SPOTIFY, gid)
+        existing = find_artist(SPOTIFY, gid)
+        if existing:
+            return existing
+    if youtube_id:
+        return find_artist(YOUTUBE, youtube_id)
     return None
 
 
@@ -326,6 +333,7 @@ def resolve_credit(
     name: str,
     deezer_id: int | None = None,
     gid: str | None = None,
+    youtube_id: str | None = None,
     *,
     evidence_isrcs: Iterable[Optional[str]] = (),
     tier: int = TrackingTier.UNTRACKED,
@@ -344,14 +352,19 @@ def resolve_credit(
     ``evidence_isrcs`` link it to the credited track; with no such evidence the
     credit is ``ambiguous`` and no row is created.
     """
-    if not deezer_id and not gid:
+    if not deezer_id and not gid and not youtube_id:
         return Resolution(None, "unanchored")
-    field, value = ("deezer_id", deezer_id) if deezer_id else ("gid", gid)
+    if deezer_id:
+        field, value = "deezer_id", deezer_id
+    elif gid:
+        field, value = "gid", gid
+    else:
+        field, value = "youtube_id", youtube_id
     isrcs = _normalized_isrcs(evidence_isrcs)
     clean = (name or "").strip()
 
     for _attempt in range(2):  # the second pass handles a lost adoption race
-        existing = _find_by_ids(deezer_id, gid)
+        existing = _find_by_ids(deezer_id, gid, youtube_id)
         if existing is not None:
             return Resolution(existing, "found")
 
@@ -375,7 +388,7 @@ def resolve_credit(
             return Resolution(created, "created")
         except IntegrityError:
             continue  # a concurrent ingest created it first
-    return Resolution(_find_by_ids(deezer_id, gid), "found")
+    return Resolution(_find_by_ids(deezer_id, gid, youtube_id), "found")
 
 
 def resolve_artist(
@@ -659,6 +672,7 @@ def resolve_credits(
             c.name,
             deezer_id=c.deezer_id,
             gid=getattr(c, "gid", None),
+            youtube_id=getattr(c, "youtube_id", None),
             evidence_isrcs=isrcs,
             create=create,
             link_tracked_namesakes=link_tracked_namesakes,
@@ -671,7 +685,10 @@ def resolve_credits(
 def _complete_credits(credits: list[ArtistCredit]) -> bool:
     """True when every credit is anchored by a provider id."""
     return bool(credits) and all(
-        c.deezer_id is not None or getattr(c, "gid", None) for c in credits
+        c.deezer_id is not None
+        or getattr(c, "gid", None)
+        or getattr(c, "youtube_id", None)
+        for c in credits
     )
 
 
@@ -810,6 +827,11 @@ def create_song_with_credits(
         song = Song.objects.create(
             name=track.name,
             deezer_id=track.deezer_id,
+            youtube_id=(
+                getattr(track, "youtube_id", None)
+                if isinstance(getattr(track, "youtube_id", None), str)
+                else None
+            ),
             isrc=track.isrc,
             primary_artist=artists[0],
             album=album,

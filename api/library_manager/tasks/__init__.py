@@ -127,6 +127,9 @@ from .upgrade import (
     upgrade_low_quality_songs,
 )
 
+# Re-export YouTube Music tasks
+from .ytmusic import link_tracked_artists_to_ytmusic
+
 __all__ = [
     # Core utilities
     "TaskPriority",
@@ -208,4 +211,6 @@ __all__ = [
     "resolve_all_artists_to_deezer",
     # Upgrade tasks
     "upgrade_low_quality_songs",
+    # YouTube Music tasks
+    "link_tracked_artists_to_ytmusic",
 ]

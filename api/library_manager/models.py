@@ -319,9 +319,9 @@ class Song(models.Model):
     deezer_id: models.BigIntegerField = models.BigIntegerField(
         null=True, blank=True, db_index=True, help_text="Deezer track ID"
     )
+    # Editions reuse the same video, so it is unique per album only.
     youtube_id: models.CharField = models.CharField(
         max_length=120,
-        unique=True,
         null=True,
         blank=True,
         help_text="YouTube Music video ID",
@@ -618,6 +618,11 @@ class Song(models.Model):
                 fields=["deezer_id", "album"],
                 name="unique_song_per_album",
                 condition=models.Q(deezer_id__isnull=False, album__isnull=False),
+            ),
+            models.UniqueConstraint(
+                fields=["youtube_id", "album"],
+                name="unique_youtube_song_per_album",
+                condition=models.Q(youtube_id__isnull=False, album__isnull=False),
             ),
         ]
 

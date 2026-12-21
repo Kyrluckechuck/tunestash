@@ -390,6 +390,24 @@ class ArtistService(BaseService[Artist]):
                 message=f"Failed to import artist: {str(e)}",
             )
 
+    async def import_from_ytmusic(self, youtube_id: str, name: str) -> MutationResult:
+        """Import an artist from YouTube Music search and start tracking."""
+        from library_manager.tasks.ytmusic import import_ytmusic_artist
+
+        try:
+            artist, message = await sync_to_async(import_ytmusic_artist)(
+                youtube_id, name
+            )
+            return MutationResult(
+                success=True,
+                message=message,
+                artist=await self._to_graphql_type_async(artist),
+            )
+        except Exception as e:
+            return MutationResult(
+                success=False, message=f"Failed to import artist: {str(e)}"
+            )
+
     async def track_artist(self, artist_id: int) -> MutationResult:
         try:
             django_artist = await self.model.objects.aget(id=artist_id)

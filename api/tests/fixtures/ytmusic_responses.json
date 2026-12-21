@@ -1,0 +1,59 @@
+{
+  "_note": "Response shapes of ytmusicapi 1.12.4 (artist results use 'artist', not 'name'). Edit only after re-verifying against the library; tests fail on drift.",
+  "search_artists": [
+    {"category": "Artists", "resultType": "artist", "browseId": "UCmMUZbaYdNH0bEd1PAlAqsA", "artist": "Oasis", "shuffleId": "RDAO1", "radioId": "RDEM1", "thumbnails": [{"url": "https://lh3.example/small=w60", "width": 60, "height": 60}, {"url": "https://lh3.example/large=w544", "width": 544, "height": 544}]},
+    {"category": "Artists", "resultType": "artist", "browseId": "UCt2KxZpY5D__kapeQ8cauQw", "artist": "The Verve", "thumbnails": []}
+  ],
+  "search_albums": [
+    {"category": "Albums", "resultType": "album", "browseId": "MPREb_IInSY5QXXrW", "playlistId": "OLAK5uy_x", "title": "(What's The Story) Morning Glory?", "type": "Album", "artists": [{"name": "Oasis", "id": "UCmMUZbaYdNH0bEd1PAlAqsA"}], "year": "1995", "isExplicit": false, "thumbnails": [{"url": "https://lh3.example/a=w544", "width": 544, "height": 544}]},
+    {"category": "Albums", "resultType": "album", "browseId": "MPREb_7MPKLhibN5G", "title": "Stand By Me", "type": "EP", "artist": "Oasis", "year": "2016", "thumbnails": []}
+  ],
+  "search_songs": [
+    {"category": "Songs", "resultType": "song", "videoId": "ZrOKjDZOtkA", "title": "Wonderwall", "artists": [{"name": "Oasis", "id": "UCmMUZbaYdNH0bEd1PAlAqsA"}], "album": {"name": "(What's The Story) Morning Glory? (Remastered)", "id": "MPREb_9nqEki4ZDpp"}, "duration": "4:19", "duration_seconds": 259, "isAvailable": true},
+    {"category": "Songs", "resultType": "song", "videoId": "NoAlbum0001", "title": "Live Forever", "artists": [{"name": "Oasis", "id": "UCm"}, {"name": "Guest", "id": "UCg"}], "album": null, "duration": "4:36", "duration_seconds": 276}
+  ],
+  "artist_page": {
+    "description": "Oasis were...", "views": "3.6B views", "name": "Oasis", "channelId": "UCOTHERchannelid", "subscribers": "3.86M", "monthlyListeners": "29.1M",
+    "thumbnails": [{"url": "https://lh3.example/small=w60", "width": 60, "height": 60}, {"url": "https://lh3.example/large=w544", "width": 544, "height": 544}],
+    "songs": {"browseId": "VLPLsongs", "results": [{"videoId": "ZrOKjDZOtkA", "title": "Wonderwall", "artist": "Oasis"}]},
+    "albums": {"results": [{"title": "Familiar To Millions", "year": "2018", "browseId": "MPREb_AYetWMZunqA", "thumbnails": []}], "browseId": "UCmMUZbaYdNH0bEd1PAlAqsA", "params": "ALBUMSPARAMS"},
+    "singles": {"results": [{"title": "Stand By Me (Mustique Demo)", "type": "Single", "year": "2016", "browseId": "MPREb_7MPKLhibN5G", "thumbnails": []}], "browseId": "UCmMUZbaYdNH0bEd1PAlAqsA", "params": "SINGLESPARAMS"},
+    "videos": {"results": [], "browseId": "VLPLvid"},
+    "related": {"results": [{"browseId": "UCt2", "subscribers": "450K", "title": "The Verve"}]}
+  },
+  "artist_albums_full": [
+    {"browseId": "MPREb_AYetWMZunqA", "playlistId": "OLAK5uy_o", "title": "Familiar To Millions", "thumbnails": [], "type": "Album", "year": "2018"},
+    {"browseId": "MPREb_NEW2026", "playlistId": "OLAK5uy_n", "title": "Newest Album", "thumbnails": [], "type": "Album", "year": "2026"}
+  ],
+  "artist_singles_full": [
+    {"browseId": "MPREb_7MPKLhibN5G", "title": "Stand By Me (Mustique Demo)", "thumbnails": [], "type": "Single", "year": "2016"},
+    {"browseId": "MPREb_EP2024", "title": "Some EP", "thumbnails": [], "type": "EP", "year": "2024"}
+  ],
+  "album": {
+    "title": "Revival", "type": "Album", "thumbnails": [{"url": "https://lh3.example/rev=w544", "width": 544, "height": 544}],
+    "artists": [{"name": "Eminem", "id": "UCedvOgsKFzcK3hA5taf3KoQ"}], "year": "2017", "trackCount": 3, "duration": "12 minutes", "audioPlaylistId": "OLAK5uy_m", "duration_seconds": 723,
+    "tracks": [
+      {"videoId": "vid3", "title": "Third", "artists": [{"name": "Eminem", "id": "UCe"}, {"name": "Beyonce", "id": "UCb"}], "album": "Revival", "isAvailable": true, "duration": "3:00", "duration_seconds": 180, "trackNumber": 3, "creditsBrowseId": "MPTCvid3"},
+      {"videoId": "vid1", "title": "First", "artists": [{"name": "Eminem", "id": "UCe"}], "album": "Revival", "isAvailable": true, "duration": "5:03", "duration_seconds": 303, "trackNumber": 1, "creditsBrowseId": "MPTCvid1"},
+      {"videoId": "vid2", "title": "Second", "artists": [], "album": "Revival", "isAvailable": true, "duration": "4:00", "duration_seconds": 240, "trackNumber": 2, "creditsBrowseId": "MPTCvid2"}
+    ]
+  },
+  "watch_playlist": {
+    "tracks": [{"videoId": "9mWr4c_ig54", "title": "Foolish Of Me (feat. Jonathan Mendelsohn)", "length": "3:07", "thumbnail": [], "videoType": "MUSIC_VIDEO_TYPE_ATV", "artists": [{"name": "Seven Lions", "id": "UCY"}, {"name": "Jason Ross", "id": "UCV"}], "album": {"name": "Foolish Of Me", "id": "MPREb_C8aRK1qmsDJ"}, "year": "2020"}],
+    "playlistId": "RDAMVM9mWr4c_ig54", "lyrics": null
+  },
+  "song_credits": {
+    "performed_by": {"localized_title": "Performed by", "data": ["Eminem", "Beyonce"]},
+    "written_by": {"localized_title": "Written by", "data": ["Marshall Mathers"]},
+    "produced_by": {"localized_title": "Produced by", "data": ["Rick Rubin"]},
+    "music_metadata_provided_by": {"localized_title": "Music metadata provided by", "data": ["Eminem Catalog PS"]},
+    "other_sections": []
+  },
+  "playlist": {
+    "id": "PLabc", "title": "Mix", "description": "d", "author": {"name": "Someone", "id": "UCs"}, "trackCount": 2, "thumbnails": [],
+    "tracks": [
+      {"videoId": "p1", "title": "P One", "artists": [{"name": "A", "id": "UCa"}], "album": {"name": "AL", "id": "MPREb_1"}, "duration_seconds": 100},
+      {"videoId": null, "title": "Unavailable", "artists": [], "album": null, "duration_seconds": null}
+    ]
+  }
+}

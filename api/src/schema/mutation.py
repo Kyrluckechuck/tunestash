@@ -102,13 +102,30 @@ class Mutation:  # pylint: disable=too-many-public-methods
         )
 
     @strawberry.mutation
-    async def import_artist(self, deezer_id: int, name: str) -> "MutationResult":
-        """Import an artist from Deezer search and start tracking."""
+    async def import_artist(
+        self,
+        name: str,
+        deezer_id: Optional[int] = None,
+        youtube_id: Optional[str] = None,
+    ) -> "MutationResult":
+        """Import an artist from catalog search and start tracking."""
+        if youtube_id:
+            return await services.artist.import_from_ytmusic(
+                youtube_id=youtube_id, name=name
+            )
+        if deezer_id is None:
+            return MutationResult(success=False, message="No artist id given")
         return await services.artist.import_from_deezer(deezer_id=deezer_id, name=name)
 
     @strawberry.mutation
-    async def import_album(self, deezer_id: int) -> "MutationResult":
-        """Import an album from Deezer search into the library."""
+    async def import_album(
+        self, deezer_id: Optional[int] = None, youtube_id: Optional[str] = None
+    ) -> "MutationResult":
+        """Import an album from catalog search into the library."""
+        if youtube_id:
+            return await services.album.import_from_ytmusic(youtube_id=youtube_id)
+        if deezer_id is None:
+            return MutationResult(success=False, message="No album id given")
         return await services.album.import_from_deezer(deezer_id=deezer_id)
 
     @strawberry.mutation

@@ -10,6 +10,9 @@ async def catalog_search(query: str, limit: int = 10) -> list[CatalogSearchTrack
     and `local_id` for UI display. Convert a chosen result to a TrackCandidate via
     TrackCandidate.from_deezer_catalog_track() before ingest.
     """
-    service = CatalogSearchService()
+    from src.providers.deezer import DeezerMetadataProvider
+
+    # Contributions are ingested by Deezer track id.
+    service = CatalogSearchService(provider=DeezerMetadataProvider())
     results = await service.search(query, types=["track"], limit=limit)
     return results.tracks
