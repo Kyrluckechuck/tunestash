@@ -171,14 +171,16 @@ class Query:
     async def catalog_search(
         self, query: str, limit: int = 10
     ) -> list[CatalogSearchResultType]:
-        """Deezer-backed track search, with in-library flagging. No auth required."""
+        """Catalog track search, with in-library flagging. No auth required."""
         if not query.strip():
             return []
         limit = max(1, min(50, limit))
         hits = await _catalog_search(query, limit=limit)
         return [
             CatalogSearchResultType(
-                deezer_id=hit.provider_id,
+                deezer_id=hit.provider_id if hit.provider == "deezer" else "",
+                track_id=hit.provider_id,
+                source=hit.provider,
                 title=hit.name,
                 artist=hit.artist_name,
                 isrc=getattr(hit, "isrc", None),

@@ -30,6 +30,7 @@ class OneOffTaskService:
         """Register all available one-off tasks."""
         # Import tasks here to avoid circular imports
         from library_manager.tasks import (
+            archive_deezer_metadata,
             backfill_album_tracks,
             backfill_lyrics_status,
             backfill_song_album,
@@ -43,6 +44,19 @@ class OneOffTaskService:
             retry_failed_external_mappings,
             send_test_notification,
             upgrade_low_quality_songs,
+        )
+
+        self._tasks["archive_deezer_metadata"] = OneOffTaskDefinition(
+            id="archive_deezer_metadata",
+            name="Archive Deezer Metadata",
+            description=(
+                "Store track durations and ISRCs, and album UPC, release date, "
+                "genres and cover, from Deezer before its public API ends in "
+                "January 2027. Two paced requests per album; resumable, and "
+                "failed reads are retried on a later run."
+            ),
+            category="data-migration",
+            task_func=archive_deezer_metadata,
         )
 
         self._tasks["link_tracked_artists_to_ytmusic"] = OneOffTaskDefinition(

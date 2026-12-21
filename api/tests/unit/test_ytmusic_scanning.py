@@ -184,10 +184,6 @@ class TestExistingAlbumsGainReleaseIds:
         assert album.youtube_id is None
 
 
-def _ytmusic_setting(key, default=None):
-    return "ytmusic" if key == "metadata_provider" else default
-
-
 @pytest.mark.unit
 class TestPeriodicScanUsesYouTubeMusic:
     @patch("library_manager.helpers.enqueue_fetch_all_albums_for_artist")
@@ -212,11 +208,7 @@ class TestPeriodicScanUsesYouTubeMusic:
         )
         mock_enqueue.return_value = True
 
-        with patch(
-            "src.app_settings.registry.get_setting_with_default",
-            side_effect=_ytmusic_setting,
-        ):
-            sync_tracked_artists_metadata.run(50, True)
+        sync_tracked_artists_metadata.run(50, True)
 
         mock_deezer_cls.assert_not_called()
         mock_enqueue.assert_called_once()
@@ -236,11 +228,7 @@ class TestPeriodicScanUsesYouTubeMusic:
         )
         mock_ytm_cls.return_value.get_artist_albums.return_value = []
 
-        with patch(
-            "src.app_settings.registry.get_setting_with_default",
-            side_effect=_ytmusic_setting,
-        ):
-            sync_tracked_artists_metadata.run(50, True)
+        sync_tracked_artists_metadata.run(50, True)
 
         artist.refresh_from_db()
         assert artist.last_synced_at is None
@@ -289,11 +277,7 @@ class TestExploreNewReleases:
         stranger.artist_youtube_id = "UC-untracked"
         mock_ytm_cls.return_value.get_new_releases.return_value = [release, stranger]
 
-        with patch(
-            "src.app_settings.registry.get_setting_with_default",
-            side_effect=_ytmusic_setting,
-        ):
-            scan_new_releases_for_tracked_artists.run()
+        scan_new_releases_for_tracked_artists.run()
 
         album = Album.objects.get(youtube_id="MPREb_new")
         assert album.artist == artist and album.wanted is True

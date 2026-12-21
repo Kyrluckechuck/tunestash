@@ -1,6 +1,6 @@
 export type ContentInput =
   | { kind: "search" }
-  | { kind: "track"; provider: "spotify" | "apple" | "deezer" }
+  | { kind: "track"; provider: "spotify" | "apple" | "deezer" | "ytmusic" }
   | {
       kind: "collection";
       provider: "spotify" | "apple" | "deezer";
@@ -45,6 +45,11 @@ export function classifyContentInput(value: string): ContentInput {
     }
     const match = path.match(/\/(song|album|playlist)\//);
     return match ? asContent("apple", match[1]) : { kind: "unsupported-url" };
+  }
+  if (host === "music.youtube.com") {
+    return path === "/watch" && url.searchParams.has("v")
+      ? { kind: "track", provider: "ytmusic" }
+      : { kind: "unsupported-url" };
   }
   if (host === "www.deezer.com" || host === "deezer.com") {
     const match = path.match(/\/(?:[a-z]{2}\/)?(track|album|playlist)\//);

@@ -131,6 +131,7 @@ def _to_album_result(album: deezer.Album) -> AlbumResult:
         ),
         artist_deezer_id=artist_deezer_id,
         label=album.label if "label" in fields else None,
+        upc=str(album.upc) if "upc" in fields and album.upc else None,
         genres=genres,
     )
 

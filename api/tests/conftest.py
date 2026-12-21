@@ -63,6 +63,19 @@ def enable_db_access_for_all_tests(db):
 
 
 @pytest.fixture(autouse=True)
+def no_live_youtube_music(monkeypatch):
+    """The real ytmusicapi client fails; tests inject a client or mock the provider."""
+
+    class _Offline:
+        def __init__(self, *args, **kwargs):
+            raise ConnectionError("YouTube Music is not reachable from tests")
+
+    import ytmusicapi
+
+    monkeypatch.setattr(ytmusicapi, "YTMusic", _Offline)
+
+
+@pytest.fixture(autouse=True)
 def reset_spotify_client_singletons():
     """Reset Spotify client singletons between tests to prevent state leakage.
 

@@ -4,8 +4,6 @@ from typing import Optional, Union
 
 from asgiref.sync import sync_to_async
 
-from ..app_settings.registry import get_setting_with_default
-from ..providers.deezer import DeezerMetadataProvider
 from ..providers.metadata_base import (
     AlbumResult,
     ArtistResult,
@@ -13,24 +11,18 @@ from ..providers.metadata_base import (
     TrackResult,
 )
 
-METADATA_PROVIDER_SETTING = "metadata_provider"
-
 
 def build_default_provider() -> MetadataProvider:
-    """Provider chosen by the ``metadata_provider`` app setting.
+    """The catalog provider: YouTube Music.
 
-    Values are ``deezer`` (default, also used for unknown values) or
-    ``ytmusic``. Sync, because it reads the database: the settings helper
-    swallows async-ORM errors and would silently return the default.
+    Deezer's anonymous API is scheduled to end in January 2027; it remains
+    only as a per-item fallback for releases not yet linked to YouTube Music.
     """
-    choice = str(get_setting_with_default(METADATA_PROVIDER_SETTING, "deezer"))
-    if choice.strip().lower() == "ytmusic":
-        from ..providers.ytmusic_metadata import (  # pylint: disable=import-outside-toplevel
-            YouTubeMusicMetadataProvider,
-        )
+    from ..providers.ytmusic_metadata import (  # pylint: disable=import-outside-toplevel
+        YouTubeMusicMetadataProvider,
+    )
 
-        return YouTubeMusicMetadataProvider()
-    return DeezerMetadataProvider()
+    return YouTubeMusicMetadataProvider()
 
 
 class MetadataService:

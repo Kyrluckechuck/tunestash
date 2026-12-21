@@ -193,7 +193,7 @@ class TestYouTubeMusicAlbumTrackList:
     @patch("downloader.providers.fallback.FallbackDownloader")
     @patch("src.providers.ytmusic_metadata.YouTubeMusicMetadataProvider")
     @patch("src.providers.deezer.DeezerMetadataProvider")
-    def test_ytmusic_mode_uses_release_id_without_calling_deezer(
+    def test_linked_release_is_downloaded_without_calling_deezer(
         self, mock_deezer_cls, mock_ytm_cls, mock_dl_cls
     ) -> None:
         artist = Artist.objects.create(name="Test Artist", youtube_id="UC-test-artist")
@@ -209,13 +209,7 @@ class TestYouTubeMusicAlbumTrackList:
         downloader.download_track = AsyncMock(return_value=_success("/mnt/music/a.m4a"))
         downloader.close = AsyncMock()
 
-        with patch(
-            "src.app_settings.registry.get_setting_with_default",
-            side_effect=lambda key, default=None: (
-                "ytmusic" if key == "metadata_provider" else default
-            ),
-        ):
-            downloaded, _ = _download_deezer_album(album, _task_history())
+        downloaded, _ = _download_deezer_album(album, _task_history())
 
         assert downloaded == 1
         mock_deezer_cls.return_value.get_album_tracks.assert_not_called()

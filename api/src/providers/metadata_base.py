@@ -33,6 +33,7 @@ class AlbumResult:
     artist_deezer_id: int | None = None
     artist_youtube_id: str | None = None
     label: str | None = None
+    upc: str | None = None
     genres: list[str] = field(default_factory=list)
 
 
@@ -67,6 +68,7 @@ class TrackResult:
     disc_number: int | None = None
     artist_deezer_id: int | None = None
     album_deezer_id: int | None = None
+    album_youtube_id: str | None = None
     credits: list[ArtistCredit] = field(default_factory=list)
 
 

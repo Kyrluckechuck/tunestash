@@ -794,12 +794,11 @@ def sync_tracked_artists_metadata(
     """
     from django.db.models import Q
 
-    from src.app_settings.registry import get_setting_with_default
     from src.providers.deezer import DeezerMetadataProvider
 
-    if get_setting_with_default("metadata_provider", "deezer") == "ytmusic":
-        _sync_tracked_artists_ytmusic(batch_size, sync_all)
-        return
+    # Linked artists are checked on YouTube Music; the rest try to link and
+    # otherwise keep the Deezer check while its public API lasts.
+    _sync_tracked_artists_ytmusic(batch_size, sync_all)
 
     try:
         # Backpressure: check pending artist syncs
@@ -817,12 +816,12 @@ def sync_tracked_artists_metadata(
 
         if sync_all:
             artists_to_check = Artist.objects.filter(
-                tracking_tier__gte=TrackingTier.TRACKED
+                tracking_tier__gte=TrackingTier.TRACKED, youtube_id__isnull=True
             ).order_by("last_synced_at", "id")[:batch_size]
             tier_label = "all tracked"
         else:
             artists_to_check = Artist.objects.filter(
-                tracking_tier=TrackingTier.FAVOURITE
+                tracking_tier=TrackingTier.FAVOURITE, youtube_id__isnull=True
             ).order_by("last_synced_at", "id")[:batch_size]
             tier_label = "favourites only"
 
@@ -850,7 +849,14 @@ def sync_tracked_artists_metadata(
         linked_count = 0
         checked_count = 0
 
+        from .ytmusic import try_link_artist_to_ytmusic
+
         for artist in artists_to_check:
+            if try_link_artist_to_ytmusic(artist):
+                # Checked on YouTube Music from the next run on.
+                linked_count += 1
+                continue
+
             # Generate deterministic task ID for deduplication
             task_id = generate_task_id(
                 "library_manager.tasks.fetch_all_albums_for_artist", artist.id
@@ -986,7 +992,7 @@ def _sync_tracked_artists_ytmusic(batch_size: int, sync_all: bool) -> None:
     from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
 
     from .core import TaskPriority
-    from .ytmusic import link_artist_to_ytmusic, ytmusic_artists_due
+    from .ytmusic import ytmusic_artists_due
 
     pending_syncs = TaskHistory.objects.filter(
         task_id__startswith="library_manager.tasks.fetch_all_albums_for_artist",
@@ -997,7 +1003,7 @@ def _sync_tracked_artists_ytmusic(batch_size: int, sync_all: bool) -> None:
         return
 
     provider = YouTubeMusicMetadataProvider(raise_errors=True)
-    checked = queued = linked = unchanged = 0
+    checked = queued = unchanged = 0
     for artist in list(ytmusic_artists_due(sync_all)[:batch_size]):
         task_id = generate_task_id(
             "library_manager.tasks.fetch_all_albums_for_artist", artist.id
@@ -1005,12 +1011,6 @@ def _sync_tracked_artists_ytmusic(batch_size: int, sync_all: bool) -> None:
         if is_task_pending_or_running(task_id)[0]:
             continue
         try:
-            if not artist.youtube_id:
-                if not link_artist_to_ytmusic(artist, provider):
-                    artist.last_synced_at = timezone.now()
-                    artist.save(update_fields=["last_synced_at"])
-                    continue
-                linked += 1
             recent = provider.get_artist_albums(
                 artist.youtube_id, limit=_DEEZER_ALBUMS_TO_CHECK
             )
@@ -1056,10 +1056,9 @@ def _sync_tracked_artists_ytmusic(batch_size: int, sync_all: bool) -> None:
         unchanged += 1
 
     logger.info(
-        "YouTube Music artist scan: checked %d, queued %d, linked %d, unchanged %d",
+        "YouTube Music artist scan: checked %d, queued %d, unchanged %d",
         checked,
         queued,
-        linked,
         unchanged,
     )
 
@@ -1141,9 +1140,9 @@ def scan_new_releases_for_tracked_artists(self: Any) -> None:
 
     from ..models import Album, Artist
 
-    if get_setting_with_default("metadata_provider", "deezer") == "ytmusic":
-        _scan_ytmusic_new_releases()
-        return
+    # Explore covers linked artists; Deezer's editorial lists stay as a
+    # supplement while its public API lasts.
+    _scan_ytmusic_new_releases()
 
     genre_ids = get_setting_with_default("new_releases_genre_ids", [0])
 

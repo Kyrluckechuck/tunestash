@@ -12,10 +12,6 @@ from src.providers.metadata_base import AlbumResult
 from src.providers.ytmusic_metadata import YouTubeMusicMetadataProvider
 
 
-def _ytmusic_setting(key, default=None):
-    return "ytmusic" if key == "metadata_provider" else default
-
-
 def _history():
     from library_manager.models import TaskHistory
 
@@ -110,22 +106,35 @@ class TestImportAlbumEditionSafety:
 
 
 @pytest.mark.unit
-class TestNoDeezerInYouTubeMusicMode:
+class TestSourceIsChosenPerAlbum:
+    @patch("src.providers.ytmusic_metadata.YouTubeMusicMetadataProvider")
     @patch("src.providers.deezer.DeezerMetadataProvider")
-    def test_unlinked_deezer_album_does_not_call_deezer(self, mock_deezer_cls) -> None:
+    def test_linked_album_never_calls_deezer(
+        self, mock_deezer_cls, mock_ytm_cls
+    ) -> None:
         artist = Artist.objects.create(name="A", youtube_id="UC-a")
-        album = Album.objects.create(name="X", artist=artist, deezer_id=9)
+        album = Album.objects.create(
+            name="X", artist=artist, deezer_id=9, youtube_id="MPREb_1"
+        )
+        mock_ytm_cls.return_value.get_album_with_tracks.return_value = (None, [])
 
-        with patch(
-            "src.app_settings.registry.get_setting_with_default",
-            side_effect=_ytmusic_setting,
-        ):
-            with pytest.raises(ValueError, match="not linked to YouTube Music"):
-                _download_deezer_album(album, _history())
+        with pytest.raises(ValueError):
+            _download_deezer_album(album, _history())
 
         mock_deezer_cls.return_value.get_album_tracks.assert_not_called()
         album.refresh_from_db()
         assert album.unavailable is False
+
+    @patch("src.providers.deezer.DeezerMetadataProvider")
+    def test_unlinked_album_falls_back_to_deezer(self, mock_deezer_cls) -> None:
+        artist = Artist.objects.create(name="A", youtube_id="UC-a")
+        album = Album.objects.create(name="X", artist=artist, deezer_id=9)
+        mock_deezer_cls.return_value.get_album_tracks.return_value = []
+
+        with pytest.raises(ValueError):
+            _download_deezer_album(album, _history())
+
+        mock_deezer_cls.return_value.get_album_tracks.assert_called()
 
 
 @pytest.mark.unit

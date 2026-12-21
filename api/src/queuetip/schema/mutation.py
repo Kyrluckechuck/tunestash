@@ -541,13 +541,20 @@ class Mutation:  # pylint: disable=too-many-public-methods
         self,
         info: Info[QueuetipContext, None],
         playlist_id: strawberry.ID,
-        deezer_track_id: str,
+        deezer_track_id: str | None = None,
+        youtube_track_id: str | None = None,
     ) -> ContributionResult:
-        """Contribute a song picked from `catalogSearch` (by Deezer track id)."""
+        """Contribute a song picked from `catalogSearch` by its source's track id."""
         account = _require_account(info)
+        if youtube_track_id:
+            track_id, source = youtube_track_id, "ytmusic"
+        elif deezer_track_id:
+            track_id, source = deezer_track_id, "deezer"
+        else:
+            raise ValueError("A track id is required")
         contribution, already_present = (
             await ContributionService.contribute_from_search(
-                account, int(playlist_id), deezer_track_id
+                account, int(playlist_id), track_id, source
             )
         )
         votes = await _list_votes(contribution)

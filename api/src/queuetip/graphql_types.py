@@ -431,7 +431,10 @@ class ContributionResult:
 class CatalogSearchResultType:
     """One catalog search hit, with library-presence flag."""
 
+    # Kept for older clients; empty unless the hit came from Deezer.
     deezer_id: str
+    track_id: str
+    source: str
     title: str
     artist: str
     isrc: str | None

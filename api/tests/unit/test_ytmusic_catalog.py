@@ -7,7 +7,12 @@ from asgiref.sync import async_to_sync
 
 from library_manager.models import Album, Artist, TrackingTier
 from library_manager.tasks.ytmusic import import_ytmusic_album, import_ytmusic_artist
-from src.providers.metadata_base import AlbumResult, ArtistResult, TrackResult
+from src.providers.metadata_base import (
+    AlbumResult,
+    ArtistCredit,
+    ArtistResult,
+    TrackResult,
+)
 from src.services.catalog_search import CatalogSearchService
 
 
@@ -27,7 +32,12 @@ def _ytm_provider() -> MagicMock:
     ]
     provider.search_tracks.return_value = [
         TrackResult(
-            name="Song", artist_name="Test Artist", youtube_id="vid-1", duration_ms=1
+            name="Song",
+            artist_name="Test Artist",
+            youtube_id="vid-1",
+            duration_ms=1,
+            album_youtube_id="MPREb_1",
+            credits=[ArtistCredit(name="Test Artist", youtube_id="UC-a")],
         )
     ]
     return provider
@@ -52,6 +62,22 @@ class TestYouTubeMusicCatalogSearch:
             "https://music.youtube.com/browse/MPREb_1"
         )
         assert results.tracks[0].provider_id == "vid-1"
+        assert results.tracks[0].artist_provider_id == "UC-a"
+        assert results.tracks[0].album_provider_id == "MPREb_1"
+
+    def test_track_mapper_keeps_album_browse_id(self) -> None:
+        from src.providers.ytmusic_metadata import _to_track_result
+
+        track = _to_track_result(
+            {
+                "title": "Song",
+                "videoId": "vid-1",
+                "artists": [{"name": "Test Artist", "id": "UC-a"}],
+                "album": {"name": "First Light", "id": "MPREb_1"},
+            }
+        )
+
+        assert track.album_youtube_id == "MPREb_1"
 
 
 @pytest.mark.unit

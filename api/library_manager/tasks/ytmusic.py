@@ -45,7 +45,22 @@ def ytmusic_artists_due(sync_all: bool) -> QuerySet[Artist]:
         condition = favourites_due | tracked_due
     else:
         condition = favourites_due
-    return Artist.objects.filter(condition).order_by("last_synced_at", "id")
+    return Artist.objects.filter(condition, youtube_id__isnull=False).order_by(
+        "last_synced_at", "id"
+    )
+
+
+def try_link_artist_to_ytmusic(artist: Artist) -> bool:
+    """Link if the evidence allows; any failure leaves the artist unlinked."""
+    from src.providers.ytmusic_metadata import YouTubeMusicMetadataProvider
+
+    try:
+        return link_artist_to_ytmusic(
+            artist, YouTubeMusicMetadataProvider(raise_errors=True)
+        )
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.debug("YouTube Music link attempt for %s failed: %s", artist.name, exc)
+        return False
 
 
 def link_artist_to_ytmusic(artist: Artist, provider: Any) -> bool:

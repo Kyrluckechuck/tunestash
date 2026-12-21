@@ -115,10 +115,12 @@ export function ContributeDialog({ playlistId, open, onOpenChange }: Props) {
     onOpenChange(false);
   }
 
-  async function addFromSearch(deezerId: string, songLabel: string) {
+  async function addFromSearch(hit: SearchHit, songLabel: string) {
     try {
+      const trackVariables =
+        hit.source === "ytmusic" ? { youtubeTrackId: hit.trackId } : { deezerTrackId: hit.trackId };
       const { data } = await contributeFromSearch({
-        variables: { playlistId, deezerTrackId: deezerId },
+        variables: { playlistId, ...trackVariables },
       });
       const payload = data?.contributeFromSearch;
       if (!payload) return;
@@ -250,8 +252,8 @@ export function ContributeDialog({ playlistId, open, onOpenChange }: Props) {
               />
             ) : content.kind === "unsupported-url" ? (
               <p className="text-sm text-destructive">
-                Unsupported link. Use a Spotify, Apple Music, or Deezer track, album, or playlist
-                link.
+                Unsupported link. Use a Spotify, Apple Music, Deezer or YouTube Music track, or a
+                Spotify, Apple Music or Deezer album or playlist link.
               </p>
             ) : content.kind === "track" ? (
               <div className="flex justify-end">
@@ -282,11 +284,19 @@ export function ContributeDialog({ playlistId, open, onOpenChange }: Props) {
   );
 }
 
+type SearchHit = {
+  trackId: string;
+  source: string;
+  title: string;
+  artist: string;
+  inLibrary: boolean;
+};
+
 type SearchResultsProps = {
-  data: Array<{ deezerId: string; title: string; artist: string; inLibrary: boolean }> | undefined;
+  data: SearchHit[] | undefined;
   searching: boolean;
   contributing: boolean;
-  onAdd: (deezerId: string, songLabel: string) => void;
+  onAdd: (hit: SearchHit, songLabel: string) => void;
 };
 
 function SearchResults({ data, searching, contributing, onAdd }: SearchResultsProps) {
@@ -300,7 +310,7 @@ function SearchResults({ data, searching, contributing, onAdd }: SearchResultsPr
         <p className="py-4 text-center text-sm text-muted-foreground">No matches.</p>
       ) : (
         data.map((hit) => (
-          <div key={hit.deezerId} className="flex items-center justify-between py-2">
+          <div key={`${hit.source}:${hit.trackId}`} className="flex items-center justify-between py-2">
             <div className="min-w-0">
               <div className="truncate font-medium">{hit.title}</div>
               <div className="truncate text-sm text-muted-foreground">
@@ -311,7 +321,7 @@ function SearchResults({ data, searching, contributing, onAdd }: SearchResultsPr
             <Button
               size="sm"
               disabled={contributing}
-              onClick={() => onAdd(hit.deezerId, `${hit.artist} - ${hit.title}`)}
+              onClick={() => onAdd(hit, `${hit.artist} - ${hit.title}`)}
             >
               Add
             </Button>

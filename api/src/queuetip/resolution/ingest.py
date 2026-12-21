@@ -39,6 +39,10 @@ def _find_existing_song(candidate: TrackCandidate) -> Song | None:
         ).first()
         if song:
             return song
+    if candidate.source == "ytmusic" and candidate.source_id:
+        song = Song.objects.filter(youtube_id=candidate.source_id).first()
+        if song:
+            return song
     if candidate.isrc:
         song = Song.objects.filter(isrc=candidate.isrc).first()
         if song:
@@ -80,7 +84,37 @@ def _get_or_create_artist(
     return artist
 
 
+def _create_ytmusic_song(candidate: TrackCandidate) -> Song:
+    """Song for a YouTube Music video; its artist is the channel, never a name."""
+    if not candidate.source_id or not candidate.artist_youtube_id:
+        raise TrackNotFoundError(
+            f"Could not resolve '{candidate.track_name}' to a storable track"
+        )
+    artist = Artist.objects.filter(youtube_id=candidate.artist_youtube_id).first()
+    if artist is None:
+        artist, _ = Artist.objects.get_or_create(
+            youtube_id=candidate.artist_youtube_id,
+            defaults={
+                "name": candidate.artist_name,
+                "tracking_tier": TrackingTier.UNTRACKED,
+            },
+        )
+    try:
+        return Song.objects.create(
+            name=candidate.track_name,
+            youtube_id=candidate.source_id,
+            primary_artist=artist,
+        )
+    except IntegrityError:
+        existing = _find_existing_song(candidate)
+        if existing is not None:
+            return existing
+        raise
+
+
 def _create_song(candidate: TrackCandidate) -> Song:
+    if candidate.source == "ytmusic":
+        return _create_ytmusic_song(candidate)
     gid: str | None = None
     deezer_id: int | None = None
     artist_deezer_id: int | None = None
@@ -169,7 +203,7 @@ _QUEUETIP_DOWNLOAD_PRIORITY = 9  # Highest priority; these are user-triggered.
 def _queue_download(song: Song) -> None:
     if song.downloaded:
         return
-    if song.deezer_id:
+    if song.deezer_id or (song.youtube_id and not song.gid):
         download_deezer_track.apply_async(
             args=[song.id],
             kwargs={"interactive": True},
@@ -183,8 +217,6 @@ def _queue_download(song: Song) -> None:
             queue=_QUEUETIP_DOWNLOAD_QUEUE,
             priority=_QUEUETIP_DOWNLOAD_PRIORITY,
         )
-    # youtube-only songs: no single-track download task exists for that source.
-    # Queuing a download is never a gate for ingest, so a silent skip is correct.
 
 
 def ingest_track(candidate: TrackCandidate) -> Song:

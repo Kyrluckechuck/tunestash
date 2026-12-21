@@ -35,6 +35,9 @@ from .core import (
     update_task_progress,
 )
 
+# Re-export Deezer archive task
+from .deezer_archive import archive_deezer_metadata
+
 # Re-export diagnostic tasks
 from .diagnostics import (
     memory_compare_before_after,
@@ -213,4 +216,6 @@ __all__ = [
     "upgrade_low_quality_songs",
     # YouTube Music tasks
     "link_tracked_artists_to_ytmusic",
+    # Deezer archive
+    "archive_deezer_metadata",
 ]

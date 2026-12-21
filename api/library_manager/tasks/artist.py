@@ -45,18 +45,9 @@ def fetch_all_albums_for_artist(self: Any, artist_id: int) -> None:
             task_history, 0.0, f"Starting fetch for artist {artist.name}"
         )
 
-        from src.app_settings.registry import get_setting_with_default
-
-        if get_setting_with_default("metadata_provider", "deezer") == "ytmusic":
-            if not artist.youtube_id:
-                msg = (
-                    f"Artist {artist.name} (id={artist.id}) has no youtube_id. "
-                    f"Run catalog migration first."
-                )
-                logger.warning(msg)
-                complete_task(task_history, success=False, error_message=msg)
-                return
-
+        # A linked artist uses YouTube Music; others fall back to Deezer
+        # while its public API lasts.
+        if artist.youtube_id:
             update_task_progress(
                 task_history,
                 25.0,
@@ -69,8 +60,8 @@ def fetch_all_albums_for_artist(self: Any, artist_id: int) -> None:
         else:
             if not artist.deezer_id:
                 msg = (
-                    f"Artist {artist.name} (id={artist.id}) has no deezer_id. "
-                    f"Run catalog migration first."
+                    f"Artist {artist.name} (id={artist.id}) has no YouTube Music "
+                    f"or Deezer id. Run 'Link Tracked Artists to YouTube Music'."
                 )
                 logger.warning(msg)
                 complete_task(task_history, success=False, error_message=msg)

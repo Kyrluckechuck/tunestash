@@ -69,30 +69,29 @@ class TestFetchAlbumsViaYouTubeMusic:
 
 @pytest.mark.unit
 class TestArtistFetchTaskProviderSelection:
+    @patch("library_manager.tasks.artist._fetch_albums_via_deezer")
     @patch("library_manager.tasks.artist._fetch_albums_via_ytmusic")
-    @patch("src.app_settings.registry.get_setting_with_default")
-    def test_ytmusic_setting_uses_youtube_music_path(
-        self, mock_setting, mock_fetch_ytm
+    def test_linked_artist_uses_youtube_music(
+        self, mock_fetch_ytm, mock_deezer
     ) -> None:
         artist = _artist()
-        mock_setting.return_value = "ytmusic"
+        artist.deezer_id = 99
+        artist.save(update_fields=["deezer_id"])
         mock_fetch_ytm.return_value = (2, 0)
 
         fetch_all_albums_for_artist(artist.id)
 
         mock_fetch_ytm.assert_called_once()
-        assert mock_fetch_ytm.call_args[0][0].id == artist.id
+        mock_deezer.assert_not_called()
 
     @patch("library_manager.tasks.artist._fetch_albums_via_ytmusic")
     @patch("library_manager.tasks.artist._fetch_albums_via_deezer")
-    @patch("src.app_settings.registry.get_setting_with_default")
-    def test_deezer_setting_keeps_deezer_path(
-        self, mock_setting, mock_fetch_deezer, mock_fetch_ytm
+    def test_unlinked_artist_falls_back_to_deezer(
+        self, mock_fetch_deezer, mock_fetch_ytm
     ) -> None:
-        artist = _artist()
+        artist = _artist(youtube_id=None)
         artist.deezer_id = 99
         artist.save(update_fields=["deezer_id"])
-        mock_setting.return_value = "deezer"
         mock_fetch_deezer.return_value = (1, 0)
 
         fetch_all_albums_for_artist(artist.id)

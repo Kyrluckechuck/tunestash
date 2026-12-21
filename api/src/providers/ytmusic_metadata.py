@@ -142,8 +142,10 @@ def _to_track_result(
 ) -> TrackResult:
     names = _artist_names(item) or (fallback_artists or [])
     album = item.get("album")
+    album_browse_id = None
     if isinstance(album, dict):
         album_name = album.get("name") or album_name
+        album_browse_id = album.get("id") or None
     elif isinstance(album, str) and album:
         album_name = album
     # Each artist entry carries its YouTube Music channel id; that is the
@@ -160,6 +162,7 @@ def _to_track_result(
         youtube_id=item.get("videoId"),
         duration_ms=_duration_ms(item),
         track_number=track_number,
+        album_youtube_id=album_browse_id,
         credits=credits,
     )
 
@@ -421,9 +424,7 @@ class YouTubeMusicMetadataProvider(MetadataProvider):
         item = next((t for t in tracks if t.get("videoId") == video_id), None)
         if item is None:
             return None
-        result = _to_track_result(item)
-        result.credits = [ArtistCredit(name=n) for n in _artist_names(item)]
-        return result
+        return _to_track_result(item)
 
     def get_track_credits(self, video_id: str) -> dict[str, list[str]]:
         """Performer/writer/producer names for a track ({} when unavailable).

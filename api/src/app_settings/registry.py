@@ -122,18 +122,6 @@ SETTINGS_REGISTRY: dict[str, dict[str, Any]] = {
         "description": "Spotify Developer App client secret for OAuth.",
     },
     # ── Downloads ─────────────────────────────────────────────────────────
-    "metadata_provider": {
-        "default": "deezer",
-        "type": TYPE_STRING,
-        "category": CAT_DOWNLOADS,
-        "label": "Metadata Provider",
-        "description": (
-            "Catalog source for search, imports, album track lists and "
-            "release discovery. Deezer's public API is scheduled to end in "
-            "January 2027; YouTube Music uses the same account as downloads."
-        ),
-        "options": ["deezer", "ytmusic"],
-    },
     "download_provider_order": {
         "default": ["youtube"],
         "type": TYPE_LIST,

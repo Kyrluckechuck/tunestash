@@ -20,10 +20,12 @@ class TrackCandidate:
 
     track_name: str
     artist_name: str
-    source: Literal["spotify", "apple", "deezer"]
+    source: Literal["spotify", "apple", "deezer", "ytmusic"]
     isrc: str | None = None
     source_id: str | None = None
     all_artists: list[str] = field(default_factory=list)
+    # YouTube Music has no ISRC; the lead artist's channel anchors identity.
+    artist_youtube_id: str | None = None
 
     @classmethod
     def from_deezer_catalog_track(cls, track: CatalogSearchTrack) -> "TrackCandidate":

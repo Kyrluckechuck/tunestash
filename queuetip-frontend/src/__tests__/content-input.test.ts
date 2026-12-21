@@ -24,6 +24,11 @@ describe("classifyContentInput", () => {
       { kind: "collection", provider: "deezer", resource: "album" },
     ],
     ["https://www.deezer.com/track/42", { kind: "track", provider: "deezer" }],
+    [
+      "https://music.youtube.com/watch?v=6UoNXz0Ox-g&si=abc",
+      { kind: "track", provider: "ytmusic" },
+    ],
+    ["https://music.youtube.com/playlist?list=PL1", { kind: "unsupported-url" }],
   ])("recognizes %s", (input, expected) => {
     expect(classifyContentInput(input)).toEqual(expected);
   });

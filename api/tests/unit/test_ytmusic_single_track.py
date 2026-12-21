@@ -1,4 +1,4 @@
-"""Single-track metadata when YouTube Music is the catalog.
+"""Single-track metadata for songs from YouTube Music releases.
 
 No Deezer request is made; a song known only by its YouTube Music video id
 takes its duration from that exact video.
@@ -16,21 +16,7 @@ from library_manager.tasks.maintenance import (
 from src.providers.metadata_base import TrackResult
 
 
-def _ytmusic_setting(key, default=None):
-    return "ytmusic" if key == "metadata_provider" else default
-
-
-@pytest.fixture
-def ytmusic_mode():
-    with patch(
-        "src.app_settings.registry.get_setting_with_default",
-        side_effect=_ytmusic_setting,
-    ):
-        yield
-
-
 @pytest.mark.unit
-@pytest.mark.usefixtures("ytmusic_mode")
 class TestYouTubeMusicSingleTrack:
     @patch("src.providers.ytmusic_metadata.YouTubeMusicMetadataProvider")
     @patch("src.providers.deezer.DeezerMetadataProvider")
@@ -61,10 +47,12 @@ class TestYouTubeMusicSingleTrack:
         mock_deezer_cls.assert_not_called()
 
     @patch("src.providers.deezer.DeezerMetadataProvider")
-    def test_resolve_to_deezer_is_skipped(self, mock_deezer_cls) -> None:
-        artist = Artist.objects.create(name="Test Artist", gid="0aB1cD2eF3gH4iJ5kL6mN7")
+    def test_resolve_to_deezer_is_skipped_for_ytmusic_song(
+        self, mock_deezer_cls
+    ) -> None:
+        artist = Artist.objects.create(name="Test Artist", youtube_id="UC-a")
         song = Song.objects.create(
-            name="Song", gid="1aB1cD2eF3gH4iJ5kL6mN7", primary_artist=artist
+            name="Song", youtube_id="vid-1", primary_artist=artist
         )
 
         _try_resolve_to_deezer(song)

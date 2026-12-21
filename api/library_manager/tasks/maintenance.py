@@ -31,12 +31,6 @@ from .download import (
 )
 
 
-def _ytmusic_is_catalog() -> bool:
-    from src.app_settings.registry import get_setting_with_default
-
-    return get_setting_with_default("metadata_provider", "deezer") == "ytmusic"
-
-
 def _ytmusic_duration_ms(song: Song) -> int:
     """Duration of the song's own YouTube Music video; 0 when unknown."""
     if not song.youtube_id:
@@ -55,7 +49,7 @@ def _ytmusic_duration_ms(song: Song) -> int:
 
 def _try_resolve_to_deezer(song: Song) -> None:
     """Attempt to link a song to Deezer before downloading, for richer metadata."""
-    if song.deezer_id or _ytmusic_is_catalog():
+    if song.deezer_id or song.youtube_id:
         return
 
     from src.providers.deezer import DeezerMetadataProvider
@@ -276,18 +270,24 @@ def _build_track_metadata(
     isrc = song.isrc
     genres: tuple[str, ...] = ()
 
-    ytmusic_catalog = _ytmusic_is_catalog()
-    if ytmusic_catalog and not spotify_duration_ms:
-        # The catalog duration takes the slot Deezer fills in Deezer mode.
+    stored_genres = list(song.album.genres or []) if song.album else []
+    genres = tuple(stored_genres)
+
+    # A song from a YouTube Music release is that exact video; its duration
+    # is the source's own and Deezer's track is not consulted.
+    if song.youtube_id and not song.source_duration_ms and not spotify_duration_ms:
         deezer_duration_ms = _ytmusic_duration_ms(song)
 
-    # Enrich from Deezer API for missing fields
-    if (song.deezer_id or album_deezer_id) and not ytmusic_catalog:
+    lookup_track = bool(song.deezer_id) and not song.youtube_id
+    lookup_album = (
+        bool(album_deezer_id) and not stored_genres and not song.album.youtube_id
+    )
+    if lookup_track or lookup_album:
         try:
             from src.providers.deezer import DeezerMetadataProvider
 
             provider = DeezerMetadataProvider()
-            dz_track = provider.get_track(song.deezer_id) if song.deezer_id else None
+            dz_track = provider.get_track(song.deezer_id) if lookup_track else None
             if dz_track:
                 if not album_name and dz_track.album_name:
                     album_name = dz_track.album_name
@@ -297,7 +297,7 @@ def _build_track_metadata(
                     isrc = dz_track.isrc
                 if dz_track.artist_name:
                     artist_name = dz_track.artist_name
-            if album_deezer_id:
+            if lookup_album:
                 dz_album = provider.get_album(album_deezer_id)
                 if dz_album and dz_album.genres:
                     genres = tuple(dz_album.genres)
@@ -309,6 +309,10 @@ def _build_track_metadata(
                 song.id,
                 type(exc).__name__,
             )
+
+    # The archived duration covers songs Deezer can no longer answer for.
+    if not deezer_duration_ms and song.source_duration_ms:
+        deezer_duration_ms = song.source_duration_ms
 
     duration_ms = _source_duration_ms(song, spotify_duration_ms, deezer_duration_ms)
 

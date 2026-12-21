@@ -41,7 +41,7 @@ def _create_artist(
     return artist
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_artist_sorting_last_synced_ascending_nulls_first(
     artist_service: ArtistService,
@@ -76,7 +76,7 @@ async def test_artist_sorting_last_synced_ascending_nulls_first(
     assert null_idx < old_idx < recent_idx
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_artist_sorting_last_synced_descending_nulls_last(
     artist_service: ArtistService,
@@ -111,7 +111,7 @@ async def test_artist_sorting_last_synced_descending_nulls_last(
     assert recent_idx < old_idx < null_idx
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_artist_sorting_last_downloaded_nulls_handling(
     artist_service: ArtistService,
@@ -141,7 +141,7 @@ async def test_artist_sorting_last_downloaded_nulls_handling(
     assert null_idx < recent_idx
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_album_sorting_by_name(
     album_service: AlbumService,

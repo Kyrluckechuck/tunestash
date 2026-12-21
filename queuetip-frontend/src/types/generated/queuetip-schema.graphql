@@ -22,6 +22,8 @@ type BulkImportJobType {
 
 type CatalogSearchResultType {
   deezerId: String!
+  trackId: String!
+  source: String!
   title: String!
   artist: String!
   isrc: String
@@ -102,7 +104,7 @@ type Mutation {
   leavePlaylist(id: ID!): DeletePlaylistResult!
   kickMember(playlistId: ID!, accountId: ID!): DeletePlaylistResult!
   promoteMember(playlistId: ID!, accountId: ID!): PlaylistType!
-  contributeFromSearch(playlistId: ID!, deezerTrackId: String!): ContributionResult!
+  contributeFromSearch(playlistId: ID!, deezerTrackId: String = null, youtubeTrackId: String = null): ContributionResult!
   contributeFromLink(playlistId: ID!, url: String!): ContributionResult!
   removeContribution(id: ID!): DeletePlaylistResult!
   castVote(contributionId: ID!, value: Int!): ContributionType!

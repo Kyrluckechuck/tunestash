@@ -385,6 +385,8 @@ class Song(models.Model):
     # Evidence of what the provider matcher actually selected. Tags written to
     # the audio file mirror the source metadata, so these fields are the only
     # durable record of the provider's own title/artist/ISRC/duration.
+    # The source's own track length, kept so matching needs no catalog call.
+    source_duration_ms: models.IntegerField = models.IntegerField(null=True, blank=True)
     matched_provider: models.CharField = models.CharField(
         max_length=64, null=True, blank=True
     )
@@ -1064,6 +1066,22 @@ class Album(models.Model):
     last_failed_at: models.DateTimeField = models.DateTimeField(null=True, blank=True)
     unavailable: models.BooleanField = models.BooleanField(default=False)
     album_type: models.CharField = models.CharField(max_length=100, null=True)
+    # Release details archived from Deezer before its public API ends.
+    upc: models.CharField = models.CharField(
+        max_length=32, null=True, blank=True, db_index=True
+    )
+    release_date: models.CharField = models.CharField(
+        max_length=32, null=True, blank=True
+    )
+    genres: ArrayField = ArrayField(
+        models.CharField(max_length=100), default=list, blank=True
+    )
+    cover_url: models.CharField = models.CharField(
+        max_length=2048, null=True, blank=True
+    )
+    deezer_archived_at: models.DateTimeField = models.DateTimeField(
+        null=True, blank=True
+    )
     album_group: models.CharField = models.CharField(max_length=100, null=True)
 
     if TYPE_CHECKING:

@@ -418,19 +418,8 @@ class _AlbumMerged(Exception):
 
 
 def _needs_deezer_resolution(album: Album) -> bool:
-    """A YouTube Music release id already identifies the track list.
-
-    With YouTube Music as the catalog Deezer is never consulted.
-    """
-    if album.deezer_id or album.youtube_id:
-        return False
-    return not _ytmusic_is_catalog()
-
-
-def _ytmusic_is_catalog() -> bool:
-    from src.app_settings.registry import get_setting_with_default
-
-    return get_setting_with_default("metadata_provider", "deezer") == "ytmusic"
+    """A YouTube Music release id already identifies the track list."""
+    return not album.deezer_id and not album.youtube_id
 
 
 def _resolve_and_assign_deezer_id(album: Album) -> bool:
@@ -785,10 +774,9 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
     cover_url: Optional[str] = None
     album_genres: tuple[str, ...] = ()
 
-    ytmusic_catalog = _ytmusic_is_catalog()
-    # With YouTube Music as the catalog, Deezer is never asked: an album
-    # without a release id waits for linking instead.
-    use_deezer = bool(album.deezer_id) and not ytmusic_catalog
+    # A linked release uses YouTube Music; Deezer is the fallback for albums
+    # not linked yet, while its public API lasts.
+    use_deezer = bool(album.deezer_id) and not album.youtube_id
     if use_deezer:
         # An outage is not a catalog verdict: fall through to YouTube Music
         # and defer only if that source has nothing either.
@@ -844,11 +832,6 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
     if not tracks:
         if deezer_outage is not None:
             raise deezer_outage
-        if ytmusic_catalog and not album.youtube_id:
-            raise ValueError(
-                f"Album {album.name} is not linked to YouTube Music; run "
-                "'Link Tracked Artists to YouTube Music'"
-            )
         if use_deezer:
             album.increment_failed_count(AlbumFailureReason.DEEZER_NO_TRACKS)
             raise ValueError(f"No tracks found on Deezer for album {album.deezer_id}")

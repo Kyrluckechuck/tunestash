@@ -24,6 +24,10 @@ def _deezer_track_url(deezer_id: str) -> str:
     return f"https://www.deezer.com/track/{deezer_id}"
 
 
+def _ytmusic_track_url(video_id: str) -> str:
+    return f"https://music.youtube.com/watch?v={video_id}"
+
+
 def _reload_with_relations(contribution_id: int) -> Contribution:
     """Refetch a contribution with song + primary_artist + contributed_by pre-loaded.
 
@@ -82,12 +86,15 @@ class ContributionService:
 
     @staticmethod
     async def contribute_from_search(
-        account: Account, playlist_id: int, deezer_id: str
+        account: Account, playlist_id: int, track_id: str, source: str = "deezer"
     ) -> tuple[Contribution, bool]:
-        """Contribute by Deezer track id (e.g. picked from catalog_search)."""
-        return await ContributionService.contribute_from_link(
-            account, playlist_id, _deezer_track_url(deezer_id)
+        """Contribute by a catalog_search hit's track id and source."""
+        url = (
+            _ytmusic_track_url(track_id)
+            if source == "ytmusic"
+            else _deezer_track_url(track_id)
         )
+        return await ContributionService.contribute_from_link(account, playlist_id, url)
 
     @staticmethod
     async def list_for_playlist(

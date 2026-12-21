@@ -1,6 +1,7 @@
 query CatalogSearch($query: String!, $limit: Int) {
   catalogSearch(query: $query, limit: $limit) {
-    deezerId
+    trackId
+    source
     title
     artist
     isrc
@@ -8,8 +9,16 @@ query CatalogSearch($query: String!, $limit: Int) {
   }
 }
 
-mutation ContributeFromSearch($playlistId: ID!, $deezerTrackId: String!) {
-  contributeFromSearch(playlistId: $playlistId, deezerTrackId: $deezerTrackId) {
+mutation ContributeFromSearch(
+  $playlistId: ID!
+  $deezerTrackId: String
+  $youtubeTrackId: String
+) {
+  contributeFromSearch(
+    playlistId: $playlistId
+    deezerTrackId: $deezerTrackId
+    youtubeTrackId: $youtubeTrackId
+  ) {
     alreadyPresent
     contribution {
       id
