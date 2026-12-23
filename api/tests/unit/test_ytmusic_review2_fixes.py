@@ -147,14 +147,3 @@ class TestArchiveSingleAlbumRequest:
         provider.get_album_with_tracks.assert_called_once_with(9)
         provider.get_album.assert_not_called()
         provider.get_album_tracks.assert_not_called()
-
-
-@pytest.mark.unit
-class TestEditorialSkipsLinkedArtists:
-    def test_linked_artists_are_not_matched_from_deezer_editorial(self) -> None:
-        from library_manager.tasks.periodic import _deezer_editorial_artist_ids
-
-        Artist.objects.create(name="L", deezer_id=1, youtube_id="UC-l", tracking_tier=1)
-        Artist.objects.create(name="U", deezer_id=2, tracking_tier=1)
-
-        assert _deezer_editorial_artist_ids() == {2}

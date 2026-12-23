@@ -376,6 +376,14 @@ query GetUnlinkedArtists(
       trackingTier
       songCount
       downloadedSongCount
+      ytmusicLinkCandidates {
+        channelId
+        name
+        shared
+        coverage
+        sampleTitles
+        heldByArtistId
+      }
     }
     pageInfo {
       page
@@ -386,16 +394,8 @@ query GetUnlinkedArtists(
   }
 }
 
-query PreviewDeezerArtist($deezerId: Int!) {
-  previewDeezerArtist(deezerId: $deezerId) {
-    deezerId
-    name
-    imageUrl
-  }
-}
-
-mutation LinkArtistToDeezer($artistId: Int!, $deezerId: Int!) {
-  linkArtistToDeezer(artistId: $artistId, deezerId: $deezerId) {
+mutation LinkArtistToYoutubeMusic($artistId: Int!, $channelId: String!) {
+  linkArtistToYoutubeMusic(artistId: $artistId, channelId: $channelId) {
     success
     message
   }

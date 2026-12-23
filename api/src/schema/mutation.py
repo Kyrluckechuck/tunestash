@@ -94,11 +94,11 @@ def validate_task_name(task_name: str) -> MutationResult:
 @strawberry.type
 class Mutation:  # pylint: disable=too-many-public-methods
     @strawberry.mutation
-    async def link_artist_to_deezer(
-        self, artist_id: int, deezer_id: int
+    async def link_artist_to_youtube_music(
+        self, artist_id: int, channel_id: str
     ) -> "MutationResult":
-        return await services.artist.link_to_deezer(
-            artist_id=artist_id, deezer_id=deezer_id
+        return await services.artist.link_to_youtube_music(
+            artist_id=artist_id, channel_id=channel_id
         )
 
     @strawberry.mutation

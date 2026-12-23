@@ -14,7 +14,6 @@ from ..graphql_types.models import (
     CatalogSearchArtist,
     CatalogSearchResults,
     CatalogSearchTrack,
-    DeezerArtistPreview,
     ExternalListPage,
     ExternalListType,
     FailureReasonCount,
@@ -44,7 +43,6 @@ from ..graphql_types.models import (
 )
 from ..graphql_types.settings import (
     AppSettingType,
-    DeezerGenreType,
     SettingsCategoryType,
     dict_to_category_type,
     dict_to_setting_type,
@@ -111,12 +109,6 @@ class Query:  # pylint: disable=too-many-public-methods
                 total_count=result.total_count,
             ),
         )
-
-    @strawberry.field
-    async def preview_deezer_artist(
-        self, deezer_id: int
-    ) -> Optional[DeezerArtistPreview]:
-        return await services.deezer_preview.get_artist_preview(deezer_id)
 
     @strawberry.field
     async def artist(self, id: str) -> Optional[Artist]:
@@ -686,11 +678,6 @@ class Query:  # pylint: disable=too-many-public-methods
             if s["key"] == key.lower():
                 return dict_to_setting_type(s)
         return None
-
-    @strawberry.field
-    async def deezer_genres(self) -> List[DeezerGenreType]:
-        """Get available Deezer editorial genres for new releases scanning."""
-        return await services.settings.get_deezer_genres()
 
     @strawberry.field
     async def cached_stats(

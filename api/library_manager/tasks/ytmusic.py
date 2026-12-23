@@ -17,6 +17,9 @@ from .core import logger, normalize_name, raise_if_cancelled, update_task_progre
 FAVOURITE_SCAN_INTERVAL = timedelta(hours=20)
 TRACKED_SCAN_INTERVAL = timedelta(days=3)
 _DISCOGRAPHY_LIMIT = 200
+# Per-fetch cap on tracklist matching, which costs a request per candidate.
+_MATCH_PER_FETCH = 10
+_MATCH_ALL = 10_000
 
 
 # Letters NFKD does not decompose; channel names often drop them (Wølf/Wolf).
@@ -91,6 +94,82 @@ def _absorb_bare_holder(holder: Artist, artist: Artist) -> bool:
     return True
 
 
+# Titles shared by unrelated artists; matching them is no evidence.
+_GENERIC_TITLES = frozenset(
+    _key(t)
+    for t in (
+        "intro",
+        "outro",
+        "interlude",
+        "live",
+        "remix",
+        "remixes",
+        "christmas",
+        "greatest hits",
+        "best of",
+        "the best of",
+        "acoustic",
+        "demo",
+        "demos",
+        "untitled",
+        "unplugged",
+        "instrumentals",
+    )
+)
+_SEARCH_LIMIT = 8
+# Several same-name channels may share titles (splits, namesakes); one links
+# only if it clearly dominates and covers much of the local catalog.
+_MIN_DOMINANT_SHARED = 8
+_DOMINANCE_RATIO = 4
+_MAX_RUNNER_UP_SHARED = 3
+_MIN_COVERAGE = 0.3
+
+
+def _evidence_title(key: str) -> bool:
+    return len(key) >= 4 and key not in _GENERIC_TITLES
+
+
+def _pick_channel(scored: list[dict[str, Any]], local_count: int) -> Optional[str]:
+    confirmed = [c for c in scored if c["shared"] > 0]
+    if len(confirmed) == 1:
+        return confirmed[0]["channel_id"]
+    if len(confirmed) < 2:
+        return None
+    best, runner_up = confirmed[0], confirmed[1]
+    if (
+        best["shared"] >= _MIN_DOMINANT_SHARED
+        and best["shared"] >= _DOMINANCE_RATIO * runner_up["shared"]
+        and runner_up["shared"] <= _MAX_RUNNER_UP_SHARED
+        and best["shared"] >= _MIN_COVERAGE * local_count
+    ):
+        return best["channel_id"]
+    return None
+
+
+def link_artist_to_chosen_channel(artist: Artist, channel_id: str) -> str | None:
+    """Link to a channel the owner picked from the recorded candidates.
+
+    Returns an error message, or None on success. The same holder checks as
+    automatic linking apply; only a recorded candidate is accepted, so no
+    unseen channel can be attached by a typo.
+    """
+    from ..artist_credits import _attach_id
+
+    candidates = {c.get("channel_id") for c in artist.ytmusic_link_candidates or []}
+    if channel_id not in candidates:
+        return "That channel is not one of this artist's candidates"
+    if artist.youtube_id:
+        return f"{artist.name} is already linked"
+    holder = Artist.objects.filter(youtube_id=channel_id).exclude(pk=artist.pk).first()
+    if holder is not None and not _absorb_bare_holder(holder, artist):
+        return f'That channel already belongs to "{holder.name}"'
+    if artist.youtube_id != channel_id and not _attach_id(
+        artist, "youtube_id", channel_id
+    ):
+        return "That channel was claimed by another artist"
+    return None
+
+
 def link_artist_to_ytmusic(artist: Artist, provider: Any) -> bool:
     """Attach a YouTube Music channel id backed by a shared release title.
 
@@ -100,29 +179,57 @@ def link_artist_to_ytmusic(artist: Artist, provider: Any) -> bool:
     from ..artist_credits import _attach_id
 
     local_titles = {
-        _key(n)
-        for n in Album.objects.filter(artist=artist).values_list("name", flat=True)
+        k
+        for k in (
+            _key(n)
+            for n in Album.objects.filter(artist=artist).values_list("name", flat=True)
+        )
+        if _evidence_title(k)
     }
     if not local_titles:
         return False
     wanted = _key(artist.name)
-    confirmed: list[str] = []
-    for candidate in provider.search_artists(artist.name, limit=3):
+    scored: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for candidate in provider.search_artists(artist.name, limit=_SEARCH_LIMIT):
         channel = candidate.youtube_id
-        if not channel or _key(candidate.name) != wanted:
+        if not channel or channel in seen or _key(candidate.name) != wanted:
             continue
+        seen.add(channel)
         releases = provider.get_artist_albums(channel, limit=_DISCOGRAPHY_LIMIT)
-        if any(_key(r.name) in local_titles for r in releases):
-            confirmed.append(channel)
-    if len(confirmed) != 1:
-        if len(confirmed) > 1:
+        shared = sorted(
+            {r.name for r in releases if _key(r.name) in local_titles}, key=str.lower
+        )
+        holder_id = (
+            Artist.objects.filter(youtube_id=channel)
+            .exclude(pk=artist.pk)
+            .values_list("id", flat=True)
+            .first()
+        )
+        scored.append(
+            {
+                "channel_id": channel,
+                "name": candidate.name,
+                "shared": len(shared),
+                "coverage": round(len(shared) / len(local_titles), 3),
+                "sample_titles": shared[:5],
+                "held_by_artist_id": holder_id,
+            }
+        )
+    scored.sort(key=lambda c: c["shared"], reverse=True)
+    Artist.objects.filter(pk=artist.pk).update(ytmusic_link_candidates=scored)
+    artist.ytmusic_link_candidates = scored
+    chosen = _pick_channel(scored, len(local_titles))
+    if chosen is None:
+        if sum(1 for c in scored if c["shared"]) > 1:
             logger.info(
                 "YouTube Music link for '%s' (id=%d) ambiguous: %s",
                 artist.name,
                 artist.id,
-                confirmed,
+                [(c["channel_id"], c["shared"]) for c in scored],
             )
         return False
+    confirmed = [chosen]
     holder = (
         Artist.objects.filter(youtube_id=confirmed[0]).exclude(pk=artist.pk).first()
     )
@@ -313,6 +420,84 @@ def _link_existing_release_ids(artist: Artist, releases: list[Any]) -> int:
     return linked
 
 
+def _unlinked_wanted_albums(artist: Artist) -> QuerySet[Album]:
+    return Album.objects.filter(
+        artist=artist, youtube_id__isnull=True, wanted=True, downloaded=False
+    ).order_by("id")
+
+
+def _match_unlinked_albums(
+    artist: Artist, releases: list[Any], provider: Any, limit: int
+) -> int:
+    """Link wanted, undownloaded albums the title rule declined, by tracklist.
+
+    Without a release id these albums depend on Deezer, whose API ends in
+    January 2027. Each candidate costs one album request, so ``limit``
+    bounds the work per artist.
+    """
+    from ..release_matching import match_album_release
+
+    matched = 0
+    for album in _unlinked_wanted_albums(artist)[:limit]:
+        browse_id = match_album_release(album, releases, provider)
+        if browse_id and not Album.objects.filter(youtube_id=browse_id).exists():
+            Album.objects.filter(pk=album.pk, youtube_id__isnull=True).update(
+                youtube_id=browse_id
+            )
+            matched += 1
+    return matched
+
+
+@celery_app.task(
+    bind=True, name="library_manager.tasks.match_unlinked_albums_to_ytmusic"
+)
+def match_unlinked_albums_to_ytmusic(
+    self: Any, after_id: int = 0, batch_size: int = 10
+) -> None:
+    """Tracklist-match wanted albums of linked artists that lack a release id.
+
+    Chains through artists in id order; a rate limit retries the same artist.
+    """
+    from src.providers.ytmusic_metadata import YouTubeMusicMetadataProvider
+    from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
+
+    provider = YouTubeMusicMetadataProvider(raise_errors=True)
+    artists = list(
+        Artist.objects.filter(
+            youtube_id__isnull=False,
+            id__gt=after_id,
+            album__youtube_id__isnull=True,
+            album__wanted=True,
+            album__downloaded=False,
+        )
+        .distinct()
+        .order_by("id")[:batch_size]
+    )
+    if not artists:
+        logger.info("[YTM MATCH] All artists processed")
+        return
+    cursor, matched = after_id, 0
+    for artist in artists:
+        try:
+            releases = provider.get_artist_albums(
+                artist.youtube_id, limit=_DISCOGRAPHY_LIMIT
+            )
+            matched += _match_unlinked_albums(
+                artist, releases, provider, limit=_MATCH_ALL
+            )
+        except YouTubeMusicRateLimited as exc:
+            self.apply_async(
+                kwargs={"after_id": cursor, "batch_size": batch_size},
+                countdown=max(exc.retry_after_seconds, 30),
+            )
+            return
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            logger.warning("[YTM MATCH] %s failed: %s", artist.name, exc)
+        cursor = artist.id
+    logger.info("[YTM MATCH] Through artist id %d: %d albums matched", cursor, matched)
+    self.apply_async(kwargs={"after_id": cursor, "batch_size": batch_size}, countdown=2)
+
+
 def _fetch_albums_via_ytmusic(
     artist: Artist, task_history: Optional[TaskHistory] = None
 ) -> tuple[int, int]:
@@ -342,6 +527,9 @@ def _fetch_albums_via_ytmusic(
         )
 
     linked_count = _link_existing_release_ids(artist, albums)
+    linked_count += _match_unlinked_albums(
+        artist, albums, provider, limit=_MATCH_PER_FETCH
+    )
     known_titles = {
         normalize_name(n)
         for n in Album.objects.filter(artist=artist).values_list("name", flat=True)
@@ -371,3 +559,11 @@ def _fetch_albums_via_ytmusic(
         created_count += 1
 
     return created_count, linked_count
+
+
+@celery_app.task(name="library_manager.tasks.check_ytmusic_canary")
+def check_ytmusic_canary() -> None:
+    """Daily read of reference catalogs; alerts on silent breakage."""
+    from src.providers.ytmusic_canary import run_canary
+
+    run_canary()

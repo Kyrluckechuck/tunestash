@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@apollo/client/react';
+import { useMutation } from '@apollo/client/react';
 import { createFileRoute } from '@tanstack/react-router';
 import React, { useState } from 'react';
 
@@ -8,7 +8,6 @@ import type {
   SettingsCategoryType,
 } from '../hooks/useSettingsPage';
 import {
-  GetDeezerGenresDocument,
   InviteQueuetipUserDocument,
   SendTestEmailDocument,
 } from '../types/generated/graphql';
@@ -355,9 +354,6 @@ function SettingControl({
   if (setting.type === 'int' || setting.type === 'float') {
     return <NumberControl setting={setting} onUpdate={onUpdate} />;
   }
-  if (setting.key === 'new_releases_genre_ids') {
-    return <GenreSelector setting={setting} onUpdate={onUpdate} />;
-  }
   if (setting.type === 'list') {
     return <ListControl setting={setting} onUpdate={onUpdate} />;
   }
@@ -646,60 +642,6 @@ function ListControl({
           Hide
         </button>
       )}
-    </div>
-  );
-}
-
-function GenreSelector({
-  setting,
-  onUpdate,
-}: {
-  setting: AppSettingType;
-  onUpdate: (key: string, value: string) => void;
-}) {
-  const { data, loading } = useQuery(GetDeezerGenresDocument, {
-    fetchPolicy: 'cache-first',
-  });
-
-  let selectedIds: number[] = [];
-  try {
-    const parsed = JSON.parse(setting.value);
-    if (Array.isArray(parsed)) selectedIds = parsed.map(Number);
-  } catch {
-    selectedIds = [0];
-  }
-
-  const genres = data?.deezerGenres ?? [];
-
-  if (loading && genres.length === 0) {
-    return <span className='text-sm text-slate-400'>Loading genres...</span>;
-  }
-
-  const toggle = (id: number) => {
-    const next = selectedIds.includes(id)
-      ? selectedIds.filter(v => v !== id)
-      : [...selectedIds, id];
-    onUpdate(setting.key, JSON.stringify(next.length > 0 ? next : [0]));
-  };
-
-  return (
-    <div className='flex flex-wrap gap-1.5 max-w-md'>
-      {genres.map(genre => {
-        const isSelected = selectedIds.includes(genre.id);
-        return (
-          <button
-            key={genre.id}
-            onClick={() => toggle(genre.id)}
-            className={`text-xs px-2 py-1 rounded-full border transition-colors ${
-              isSelected
-                ? 'bg-blue-100 dark:bg-blue-900/30 border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300'
-                : 'bg-gray-50 dark:bg-slate-800 border-gray-300 dark:border-slate-600 text-gray-500 dark:text-slate-400'
-            }`}
-          >
-            {genre.name}
-          </button>
-        );
-      })}
     </div>
   );
 }

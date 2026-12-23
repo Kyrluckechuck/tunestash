@@ -419,7 +419,9 @@ class _AlbumMerged(Exception):
 
 def _needs_deezer_resolution(album: Album) -> bool:
     """A YouTube Music release id already identifies the track list."""
-    return not album.deezer_id and not album.youtube_id
+    from src.providers.deezer import deezer_enabled
+
+    return not album.deezer_id and not album.youtube_id and deezer_enabled()
 
 
 def _resolve_and_assign_deezer_id(album: Album) -> bool:
@@ -776,7 +778,9 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
 
     # A linked release uses YouTube Music; Deezer is the fallback for albums
     # not linked yet, while its public API lasts.
-    use_deezer = bool(album.deezer_id) and not album.youtube_id
+    from src.providers.deezer import deezer_enabled
+
+    use_deezer = bool(album.deezer_id) and not album.youtube_id and deezer_enabled()
     if use_deezer:
         # An outage is not a catalog verdict: fall through to YouTube Music
         # and defer only if that source has nothing either.

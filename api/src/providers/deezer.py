@@ -43,6 +43,13 @@ def gated_deezer_client() -> RateLimitedDeezerClient:
     return RateLimitedDeezerClient()
 
 
+def deezer_enabled() -> bool:
+    """Whether Deezer may be called at all (owner setting / health check)."""
+    from src.app_settings.registry import get_setting_with_default
+
+    return bool(get_setting_with_default("deezer_enabled", True))
+
+
 def get_deezer_json(
     path: str, params: dict[str, Any] | None = None, timeout: float = 15.0
 ) -> Any:

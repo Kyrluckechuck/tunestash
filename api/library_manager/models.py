@@ -138,6 +138,11 @@ class Artist(models.Model):
     ytmusic_link_attempted_at: models.DateTimeField = models.DateTimeField(
         null=True, blank=True
     )
+    # Same-name channels seen on the last attempt, with shared-title counts,
+    # so unresolved links can be reviewed without calling YouTube Music.
+    ytmusic_link_candidates: models.JSONField = models.JSONField(
+        default=list, blank=True
+    )
     last_downloaded_at: models.DateTimeField = models.DateTimeField(
         default=None, null=True
     )

@@ -121,6 +121,18 @@ SETTINGS_REGISTRY: dict[str, dict[str, Any]] = {
         "label": "Spotify Client Secret",
         "description": "Spotify Developer App client secret for OAuth.",
     },
+    "deezer_enabled": {
+        "default": True,
+        "type": TYPE_BOOL,
+        "category": CAT_DISCOVERY,
+        "label": "Deezer Catalog",
+        "description": (
+            "Use Deezer's public API as a fallback for artists and albums not "
+            "linked to YouTube Music. Deezer plans to end this API in January "
+            "2027; a daily health check turns this off after three failed "
+            "checks in a row and sends a notification."
+        ),
+    },
     # ── Downloads ─────────────────────────────────────────────────────────
     "download_provider_order": {
         "default": ["youtube"],
@@ -188,18 +200,6 @@ SETTINGS_REGISTRY: dict[str, dict[str, Any]] = {
         "description": (
             "Pause the download queue when authentication fails (expired POT, "
             "invalid cookies). Downloads resume after restart or auth fix."
-        ),
-    },
-    # ── Discovery ─────────────────────────────────────────────────────────
-    "new_releases_genre_ids": {
-        "default": [0],
-        "type": TYPE_LIST,
-        "category": CAT_DISCOVERY,
-        "label": "New Releases Genre IDs",
-        "description": (
-            "Deezer editorial genre IDs to scan for tracked artist releases. "
-            "0 = All genres. See https://api.deezer.com/editorial for IDs. "
-            "Deezer only: with YouTube Music, Explore's new releases are used."
         ),
     },
     # ── Lyrics & Media ────────────────────────────────────────────────────

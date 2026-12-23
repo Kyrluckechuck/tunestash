@@ -136,6 +136,13 @@ step() { # name logfile -- command...
     fi
 }
 
+# CI's code-quality job checks every tracked file, including generated ones.
+REPO_DIR=$(mktemp -d)
+git archive "$TREE" | tar -x -C "$REPO_DIR"
+echo "Running repository checks (trailing newlines)..."
+step "repo checks" "$LOG_DIR/repo.log" bash -c 'cd "$1" && python3 scripts/check-repo-newlines.py check' _ "$REPO_DIR"
+rm -rf "$REPO_DIR"
+
 echo "Running backend lint (flake8, black, isort, ty, bandit, pylint)..."
 step "backend lint" "$LOG_DIR/lint.log" dc env -u PYTHONPATH bash -c "$LINT" _ "$REMOTE_DIR"
 grep -E '^lint:' "$LOG_DIR/lint.log" | sed 's/^/  /'

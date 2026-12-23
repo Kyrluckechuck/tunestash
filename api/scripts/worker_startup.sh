@@ -30,10 +30,5 @@ with app.connection_or_acquire() as conn:
 " 2>/dev/null && touch "$MIGRATION_MARKER" || true
 fi
 
-echo "🔧 Starting archive worker..."
-# One process for the long Deezer archive backfill; idle once it completes.
-celery -A celery_app worker --loglevel=info --queues=archive --concurrency=1 \
-    --hostname="archive@%h" &
-
 echo "🔧 Starting Celery worker..."
 exec celery -A celery_app worker --loglevel=info --queues=downloads,metadata,celery,queuetip,queuetip-downloads --concurrency=2

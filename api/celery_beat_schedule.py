@@ -64,6 +64,16 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": crontab(minute=0, hour=6),  # Daily at 6 AM
         "options": {"priority": TaskPriority.MAINTENANCE},
     },
+    "check-deezer-health": {
+        "task": "library_manager.tasks.check_deezer_health",
+        "schedule": crontab(minute=30, hour=5),  # Daily
+        "options": {"priority": TaskPriority.MAINTENANCE},
+    },
+    "check-ytmusic-canary": {
+        "task": "library_manager.tasks.check_ytmusic_canary",
+        "schedule": crontab(minute=45, hour=5),  # Daily
+        "options": {"priority": TaskPriority.MAINTENANCE},
+    },
     "check-notifications": {
         "task": "library_manager.tasks.check_notifications",
         "schedule": crontab(minute="*/15"),  # Every 15 minutes

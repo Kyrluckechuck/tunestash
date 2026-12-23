@@ -15,7 +15,6 @@ from src.providers import deezer_pacer as pacer
 from src.providers.deezer import DeezerMetadataProvider, RateLimitedDeezerClient
 from src.providers.deezer_pacer import (
     DeezerPacerDeferred,
-    DeezerPacerUnavailable,
     DeezerQuotaExceeded,
     DeezerRateLimited,
 )
@@ -151,8 +150,8 @@ class TestCommandsAreGated:
         assert cmd._wrap(call) == "ok"
 
 
-class TestEditorialCallsArePaced:
-    def test_new_release_scan_reserves_and_stops_on_quota(self) -> None:
+class TestNewReleaseScan:
+    def test_scan_does_not_read_deezer_editorial(self) -> None:
         from library_manager.tasks.periodic import scan_new_releases_for_tracked_artists
 
         Artist.objects.bulk_create(
@@ -160,45 +159,11 @@ class TestEditorialCallsArePaced:
         )
         with (
             patch(
-                "src.app_settings.registry.get_setting_with_default",
-                return_value=[0, 1, 2],
-            ),
-            patch("requests.get", side_effect=_quota_http) as get,
-            patch("time.sleep"),
-        ):
-            scan_new_releases_for_tracked_artists.run()
-        assert get.call_count == 1
-        row = APIRateLimitState.objects.get(api_name=pacer.API_NAME)
-        assert row.limited_until is not None
-
-    def test_new_release_scan_sends_nothing_when_pacer_unavailable(self) -> None:
-        from library_manager.tasks.periodic import scan_new_releases_for_tracked_artists
-
-        Artist.objects.bulk_create(
-            [Artist(name="E", deezer_id=4243, tracking_tier=TrackingTier.TRACKED)]
-        )
-        with (
-            patch(
-                "src.app_settings.registry.get_setting_with_default", return_value=[0]
-            ),
-            patch.object(pacer, "reserve", side_effect=DeezerPacerUnavailable("db")),
+                "library_manager.tasks.periodic._scan_ytmusic_new_releases"
+            ) as scan_ytmusic,
             patch("requests.get") as get,
         ):
             scan_new_releases_for_tracked_artists.run()
+
+        scan_ytmusic.assert_called_once_with()
         get.assert_not_called()
-
-    def test_settings_genres_go_through_pacer(self) -> None:
-        from asgiref.sync import async_to_sync
-
-        from src.services import settings as settings_service
-
-        settings_service._genre_cache = []
-        with (
-            patch.object(pacer, "reserve", side_effect=DeezerPacerUnavailable("db")),
-            patch("requests.get") as get,
-        ):
-            genres = async_to_sync(
-                settings_service.SettingsService().get_deezer_genres
-            )()
-        get.assert_not_called()
-        assert genres == []

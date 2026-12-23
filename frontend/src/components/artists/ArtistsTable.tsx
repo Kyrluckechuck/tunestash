@@ -1,4 +1,7 @@
-import type { Artist } from '../../types/generated/graphql';
+import type { Artist as GeneratedArtist } from '../../types/generated/graphql';
+
+// The list query does not select YouTube Music link details.
+type Artist = Omit<GeneratedArtist, 'youtubeId' | 'ytmusicLinkCandidates'>;
 import { SortableTableHeader } from '../ui/SortableTableHeader';
 import { ColumnToggle } from './ColumnToggle';
 import { Link } from '@tanstack/react-router';

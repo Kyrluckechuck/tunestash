@@ -29,7 +29,7 @@ from library_manager.models import (
     get_album_types_to_download,
 )
 
-from ..graphql_types.models import Artist, MutationResult
+from ..graphql_types.models import Artist, MutationResult, YtmusicLinkCandidate
 from .base import BaseService, PageResult
 
 logger = logging.getLogger(__name__)
@@ -212,9 +212,14 @@ class ArtistService(BaseService[Artist]):
         sort_by: Optional[str] = None,
         sort_direction: Optional[str] = None,
     ) -> PageResult[Artist]:
-        """Get paginated artists without a deezer_id."""
+        """Tracked and favourite artists not linked to YouTube Music.
+
+        Once Deezer's API ends these cannot be checked for new releases.
+        """
         page, page_size = self.validate_page_params(page, page_size)
-        queryset = self.model.objects.filter(deezer_id__isnull=True)
+        queryset = self.model.objects.filter(
+            youtube_id__isnull=True, tracking_tier__gte=1
+        )
 
         if search:
             queryset = queryset.annotate(
@@ -290,54 +295,33 @@ class ArtistService(BaseService[Artist]):
             total_count=total_count,
         )
 
-    async def link_to_deezer(self, artist_id: int, deezer_id: int) -> MutationResult:
-        """Link an existing artist to a Deezer ID and trigger migration."""
-        try:
-            django_artist = await self.model.objects.aget(id=artist_id)
-        except self.model.DoesNotExist:
-            return MutationResult(success=False, message="Artist not found")
+    async def link_to_youtube_music(
+        self, artist_id: int, channel_id: str
+    ) -> MutationResult:
+        """Link an artist to one of its recorded YouTube Music candidates."""
+        from library_manager.helpers import enqueue_fetch_all_albums_for_artist
+        from library_manager.tasks.ytmusic import link_artist_to_chosen_channel
 
-        # Check if deezer_id is already claimed
-        conflict = await sync_to_async(
-            lambda: self.model.objects.filter(deezer_id=deezer_id)
-            .exclude(id=artist_id)
-            .first()
-        )()
-        if conflict:
+        def link() -> MutationResult:
+            artist = self.model.objects.filter(id=artist_id).first()
+            if artist is None:
+                return MutationResult(success=False, message="Artist not found")
+            error = link_artist_to_chosen_channel(artist, channel_id)
+            if error:
+                return MutationResult(success=False, message=error)
+            enqueue_fetch_all_albums_for_artist(artist.id)
+            logger.info(
+                "Linked artist %s (id=%d) to YouTube Music channel %s",
+                artist.name,
+                artist.id,
+                channel_id,
+            )
             return MutationResult(
-                success=False,
-                message=f'Deezer ID {deezer_id} is already linked to "{conflict.name}"',
+                success=True,
+                message=f"Linked {artist.name}; syncing from YouTube Music",
             )
 
-        # Validate against Deezer API
-        from src.providers.deezer import DeezerMetadataProvider
-
-        provider = DeezerMetadataProvider()
-        result = await sync_to_async(provider.get_artist)(deezer_id)
-        if result is None:
-            return MutationResult(
-                success=False,
-                message=f"Deezer ID {deezer_id} not found on Deezer",
-            )
-
-        django_artist.deezer_id = deezer_id
-        await django_artist.asave(update_fields=["deezer_id"])
-
-        from library_manager.tasks import migrate_artist_to_deezer
-
-        await sync_to_async(migrate_artist_to_deezer.delay)(django_artist.id)
-
-        logger.info(
-            "Linked artist %s (id=%d) to Deezer ID %d, migration queued",
-            django_artist.name,
-            django_artist.id,
-            deezer_id,
-        )
-
-        return MutationResult(
-            success=True,
-            message=f'Linked "{django_artist.name}" to Deezer artist "{result.name}" — migration queued',
-        )
+        return await sync_to_async(link)()
 
     async def import_from_deezer(self, deezer_id: int, name: str) -> MutationResult:
         """Import an artist from Deezer search and start tracking."""
@@ -710,6 +694,11 @@ class ArtistService(BaseService[Artist]):
             downloaded_song_count=downloaded_song_count,
             failed_song_count=failed_song_count,
             deezer_id=str(django_artist.deezer_id) if django_artist.deezer_id else None,
+            youtube_id=django_artist.youtube_id,
+            ytmusic_link_candidates=[
+                YtmusicLinkCandidate.from_dict(c)
+                for c in (django_artist.ytmusic_link_candidates or [])
+            ],
         )
 
     def _to_graphql_type(self, django_artist: DjangoArtist) -> Artist:
@@ -736,4 +725,9 @@ class ArtistService(BaseService[Artist]):
             song_count=0,
             failed_song_count=0,
             deezer_id=str(django_artist.deezer_id) if django_artist.deezer_id else None,
+            youtube_id=django_artist.youtube_id,
+            ytmusic_link_candidates=[
+                YtmusicLinkCandidate.from_dict(c)
+                for c in (django_artist.ytmusic_link_candidates or [])
+            ],
         )

@@ -292,6 +292,10 @@ class YouTubeMusicMetadataProvider(MetadataProvider):
             )
             if r is not None
         ]
+        if not parsed and embedded and self._raise_errors:
+            # The page lists releases but the full list parsed to nothing:
+            # a layout change, not an empty catalog.
+            raise ValueError("YouTube Music release list parsed to nothing")
         return parsed or embedded
 
     def get_artist_albums(

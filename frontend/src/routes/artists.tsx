@@ -13,7 +13,7 @@ import { FilterBar } from '../components/common/FilterBar';
 // Artists components
 import { ArtistFilters } from '../components/artists/ArtistFilters';
 import { ArtistsTable } from '../components/artists/ArtistsTable';
-import { DeezerLinkingSection } from '../components/artists/DeezerLinkingSection';
+import { YoutubeMusicLinkingSection } from '../components/artists/YoutubeMusicLinkingSection';
 
 // Hooks
 import { useArtistsPage } from '../hooks/useArtistsPage';
@@ -78,7 +78,7 @@ function Artists() {
 
   const tabs = [
     { id: 'library' as const, label: 'Library' },
-    { id: 'link-deezer' as const, label: 'Link Deezer' },
+    { id: 'link-ytmusic' as const, label: 'Needs linking' },
   ];
 
   // Show loading state on initial load (library tab only)
@@ -179,7 +179,7 @@ function Artists() {
         </>
       )}
 
-      {activeTab === 'link-deezer' && <DeezerLinkingSection />}
+      {activeTab === 'link-ytmusic' && <YoutubeMusicLinkingSection />}
     </PageContainer>
   );
 }

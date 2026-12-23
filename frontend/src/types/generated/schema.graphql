@@ -53,6 +53,8 @@ type Artist {
   failedSongCount: Int!
   downloadedSongCount: Int!
   deezerId: String
+  youtubeId: String
+  ytmusicLinkCandidates: [YtmusicLinkCandidate!]!
 }
 
 type ArtistPage {
@@ -139,17 +141,6 @@ type CookieUploadResult {
 The `DateTime` scalar type represents a date and time following the ISO 8601 standard.
 """
 scalar DateTime
-
-type DeezerArtistPreview {
-  deezerId: Int!
-  name: String!
-  imageUrl: String
-}
-
-type DeezerGenreType {
-  id: Int!
-  name: String!
-}
 
 type DownloadHistory {
   id: String!
@@ -320,7 +311,7 @@ type MetricTimePoint {
 }
 
 type Mutation {
-  linkArtistToDeezer(artistId: Int!, deezerId: Int!): MutationResult!
+  linkArtistToYoutubeMusic(artistId: Int!, channelId: String!): MutationResult!
   importArtist(name: String!, deezerId: Int = null, youtubeId: String = null): MutationResult!
   importAlbum(deezerId: Int = null, youtubeId: String = null): MutationResult!
   trackArtist(artistId: Int!): MutationResult!
@@ -450,7 +441,6 @@ type PlaylistPage {
 type Query {
   artists(page: Int! = 1, pageSize: Int! = 50, trackingTier: Int = null, hasUndownloaded: Boolean = null, sortBy: String = null, sortDirection: String = null, search: String = null): ArtistPage!
   unlinkedArtists(page: Int! = 1, pageSize: Int! = 50, search: String = null, hasDownloads: Boolean = null, sortBy: String = null, sortDirection: String = null): ArtistPage!
-  previewDeezerArtist(deezerId: Int!): DeezerArtistPreview
   artist(id: String!): Artist
   albums(page: Int! = 1, pageSize: Int! = 50, artistId: Int = null, downloaded: Boolean = null, wanted: Boolean = null, sortBy: String = null, sortDirection: String = null, search: String = null): AlbumPage!
   album(id: String!): Album
@@ -475,7 +465,6 @@ type Query {
   fallbackMetrics(days: Int = 7): FallbackMetrics!
   appSettings: [SettingsCategoryType!]!
   appSetting(key: String!): AppSettingType
-  deezerGenres: [DeezerGenreType!]!
   cachedStats(category: String = null): [CachedStatType!]!
 }
 
@@ -631,4 +620,13 @@ type YamlMigrationResult {
   migrated: Int!
   skipped: Int!
   message: String!
+}
+
+type YtmusicLinkCandidate {
+  channelId: String!
+  name: String!
+  shared: Int!
+  coverage: Float!
+  sampleTitles: [String!]!
+  heldByArtistId: Int
 }

@@ -127,3 +127,88 @@ def archive_deezer_metadata(
         kwargs={"after_id": cursor, "batch_size": batch_size},
         countdown=_CHAIN_COUNTDOWN_SECONDS,
     )
+
+
+@celery_app.task(bind=True, name="library_manager.tasks.backfill_deezer_song_durations")
+def backfill_deezer_song_durations(
+    self: Any, after_id: int = 0, batch_size: int = 200
+) -> None:
+    """Fill missing durations from Deezer, one paced track request per song.
+
+    The album archive can only store tracks that were in the album's Deezer
+    tracklist, so a song whose track was missing there keeps no source
+    duration. Resumable: songs that already have one are skipped. A rate limit
+    retries the same song later; any other failure leaves that song for a
+    later run.
+    """
+    from src.providers.deezer import DeezerMetadataProvider
+    from src.providers.deezer_pacer import DeezerRateLimited
+
+    songs = list(
+        Song.objects.filter(
+            deezer_id__isnull=False,
+            source_duration_ms__isnull=True,
+            youtube_id__isnull=True,
+            id__gt=after_id,
+        ).order_by("id")[:batch_size]
+    )
+    if not songs:
+        logger.info("[DEEZER ARCHIVE] Song durations complete")
+        return
+
+    provider = DeezerMetadataProvider()
+    cursor = after_id
+    filled = failed = 0
+    for song in songs:
+        try:
+            track = provider.get_track(song.deezer_id, raise_errors=True)
+            fields = []
+            if track and track.duration_ms and track.duration_ms > 0:
+                song.source_duration_ms = track.duration_ms
+                fields.append("source_duration_ms")
+            if track and track.isrc and not song.isrc:
+                song.isrc = track.isrc
+                fields.append("isrc")
+            if fields:
+                song.save(update_fields=fields)
+                filled += 1
+        except DeezerRateLimited as exc:
+            self.apply_async(
+                kwargs={"after_id": cursor, "batch_size": batch_size},
+                countdown=max(int(exc.retry_after_seconds), 10),
+            )
+            return
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            failed += 1
+            logger.warning(
+                "[DEEZER ARCHIVE] song id=%d deezer_id=%s failed: %s",
+                song.id,
+                song.deezer_id,
+                type(exc).__name__,
+            )
+        cursor = song.id
+
+    remaining = Song.objects.filter(
+        deezer_id__isnull=False,
+        source_duration_ms__isnull=True,
+        youtube_id__isnull=True,
+    ).count()
+    logger.info(
+        "[DEEZER ARCHIVE] Through song id %d: %d filled, %d failed, %d remaining",
+        cursor,
+        filled,
+        failed,
+        remaining,
+    )
+    self.apply_async(
+        kwargs={"after_id": cursor, "batch_size": batch_size},
+        countdown=_CHAIN_COUNTDOWN_SECONDS,
+    )
+
+
+@celery_app.task(name="library_manager.tasks.check_deezer_health")
+def check_deezer_health() -> None:
+    """Daily probe; disables Deezer after repeated confirmed failures."""
+    from src.providers.deezer_health import run_check
+
+    run_check()

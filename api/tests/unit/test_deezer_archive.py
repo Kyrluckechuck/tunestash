@@ -5,7 +5,7 @@ request stores UPC, release date, genres and cover. Downloads then use the
 stored values without asking Deezer. Failed reads are never recorded.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
@@ -13,6 +13,7 @@ from library_manager.models import Album, Artist, Song
 from library_manager.tasks.deezer_archive import (
     _archive_album,
     archive_deezer_metadata,
+    backfill_deezer_song_durations,
 )
 from library_manager.tasks.maintenance import _build_track_metadata
 from src.providers.metadata_base import AlbumResult, TrackResult
@@ -119,6 +120,120 @@ class TestArchiveDeezerMetadata:
 
 
 @pytest.mark.unit
+class TestBackfillDeezerSongDurations:
+    @patch(
+        "library_manager.tasks.deezer_archive.backfill_deezer_song_durations.apply_async"
+    )
+    @patch("src.providers.deezer.DeezerMetadataProvider")
+    def test_stores_duration_and_isrc(self, mock_cls, mock_chain) -> None:
+        _, song = _setup()
+        mock_cls.return_value.get_track.return_value = TrackResult(
+            name="One More Time",
+            artist_name="Daft Punk",
+            deezer_id=3135553,
+            isrc="GBDUW0000053",
+            duration_ms=320000,
+        )
+
+        backfill_deezer_song_durations.run(batch_size=10)
+
+        song.refresh_from_db()
+        assert song.source_duration_ms == 320000
+        assert song.isrc == "GBDUW0000053"
+        mock_cls.return_value.get_track.assert_called_once_with(
+            3135553, raise_errors=True
+        )
+        mock_chain.assert_called_once()
+
+    @patch(
+        "library_manager.tasks.deezer_archive.backfill_deezer_song_durations.apply_async"
+    )
+    @patch("src.providers.deezer.DeezerMetadataProvider")
+    def test_existing_isrc_is_not_overwritten(self, mock_cls, mock_chain) -> None:
+        _, song = _setup()
+        song.isrc = "OLDISRC00001"
+        song.save(update_fields=["isrc"])
+        mock_cls.return_value.get_track.return_value = TrackResult(
+            name="One More Time",
+            artist_name="Daft Punk",
+            isrc="GBDUW0000053",
+            duration_ms=320000,
+        )
+
+        backfill_deezer_song_durations.run(batch_size=10)
+
+        song.refresh_from_db()
+        assert song.isrc == "OLDISRC00001"
+        assert song.source_duration_ms == 320000
+
+    @patch(
+        "library_manager.tasks.deezer_archive.backfill_deezer_song_durations.apply_async"
+    )
+    @patch("src.providers.deezer.DeezerMetadataProvider")
+    def test_failed_read_is_not_recorded(self, mock_cls, mock_chain) -> None:
+        _, song = _setup()
+        mock_cls.return_value.get_track.side_effect = ConnectionError("down")
+
+        backfill_deezer_song_durations.run(batch_size=10)
+
+        song.refresh_from_db()
+        assert song.source_duration_ms is None
+        assert song.isrc is None
+
+    @patch(
+        "library_manager.tasks.deezer_archive.backfill_deezer_song_durations.apply_async"
+    )
+    @patch("src.providers.deezer.DeezerMetadataProvider")
+    def test_rate_limit_retries_the_same_song(self, mock_cls, mock_chain) -> None:
+        from src.providers.deezer_pacer import DeezerRateLimited
+
+        album, first = _setup()
+        second = Song.objects.create(
+            name="Aerodynamic",
+            deezer_id=3135554,
+            primary_artist=first.primary_artist,
+            album=album,
+        )
+        mock_cls.return_value.get_track.side_effect = [
+            TrackResult(
+                name="One More Time", artist_name="Daft Punk", duration_ms=1000
+            ),
+            DeezerRateLimited("slow"),
+        ]
+
+        backfill_deezer_song_durations.run(batch_size=10)
+
+        assert mock_chain.call_args.kwargs["kwargs"]["after_id"] == first.id
+        assert mock_chain.call_args.kwargs["countdown"] >= 10
+        first.refresh_from_db()
+        second.refresh_from_db()
+        assert first.source_duration_ms == 1000
+        assert second.source_duration_ms is None
+
+    @patch(
+        "library_manager.tasks.deezer_archive.backfill_deezer_song_durations.apply_async"
+    )
+    @patch("src.providers.deezer.DeezerMetadataProvider")
+    def test_songs_with_a_duration_or_youtube_id_are_skipped(
+        self, mock_cls, mock_chain
+    ) -> None:
+        _, song = _setup()
+        song.source_duration_ms = 1000
+        song.save(update_fields=["source_duration_ms"])
+        Song.objects.create(
+            name="YouTube copy",
+            deezer_id=3135554,
+            primary_artist=song.primary_artist,
+            youtube_id="vid",
+        )
+
+        backfill_deezer_song_durations.run(batch_size=10)
+
+        mock_cls.return_value.get_track.assert_not_called()
+        mock_chain.assert_not_called()
+
+
+@pytest.mark.unit
 class TestStoredMetadataIsUsed:
     @patch("src.providers.deezer.DeezerMetadataProvider")
     def test_stored_values_cover_an_unanswering_deezer(self, mock_cls) -> None:
@@ -153,3 +268,23 @@ def test_archive_calls_match_real_provider_signatures() -> None:
         patch.object(DeezerMetadataProvider, "__init__", return_value=None),
     ):
         _archive_album(album, DeezerMetadataProvider())
+
+
+@pytest.mark.unit
+def test_backfill_calls_match_real_provider_signature() -> None:
+    from src.providers.deezer import DeezerMetadataProvider
+
+    _, song = _setup()
+    with (
+        patch.object(
+            DeezerMetadataProvider, "get_track", autospec=True, return_value=None
+        ) as get_track,
+        patch.object(DeezerMetadataProvider, "__init__", return_value=None),
+        patch(
+            "library_manager.tasks.deezer_archive."
+            "backfill_deezer_song_durations.apply_async"
+        ),
+    ):
+        backfill_deezer_song_durations.run(batch_size=10)
+
+    get_track.assert_called_once_with(ANY, song.deezer_id, raise_errors=True)

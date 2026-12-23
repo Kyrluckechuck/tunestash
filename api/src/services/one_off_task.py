@@ -32,12 +32,14 @@ class OneOffTaskService:
         from library_manager.tasks import (
             archive_deezer_metadata,
             backfill_album_tracks,
+            backfill_deezer_song_durations,
             backfill_lyrics_status,
             backfill_song_album,
             backfill_song_isrc,
             cleanup_appears_on_albums,
             cleanup_orphaned_albums,
             link_tracked_artists_to_ytmusic,
+            match_unlinked_albums_to_ytmusic,
             merge_duplicate_songs,
             repair_misassigned_songs,
             resolve_all_artists_to_deezer,
@@ -57,6 +59,34 @@ class OneOffTaskService:
             ),
             category="data-migration",
             task_func=archive_deezer_metadata,
+        )
+
+        self._tasks["backfill_deezer_song_durations"] = OneOffTaskDefinition(
+            id="backfill_deezer_song_durations",
+            name="Backfill Deezer Song Durations",
+            description=(
+                "Fill source durations for songs whose track was missing from "
+                "their album's Deezer tracklist, one paced Deezer request per "
+                "song. A missing ISRC is filled too; songs with a YouTube Music "
+                "id are skipped. Resumable; failed songs are retried on a later "
+                "run."
+            ),
+            category="data-migration",
+            task_func=backfill_deezer_song_durations,
+        )
+
+        self._tasks["match_unlinked_albums_to_ytmusic"] = OneOffTaskDefinition(
+            id="match_unlinked_albums_to_ytmusic",
+            name="Match Unlinked Albums to YouTube Music",
+            description=(
+                "Give wanted, not-yet-downloaded albums of linked artists a "
+                "YouTube Music release id by comparing track titles and stored "
+                "durations, so they stay downloadable after Deezer's API ends "
+                "in January 2027. Editions that cannot be told apart stay "
+                "unlinked."
+            ),
+            category="data-migration",
+            task_func=match_unlinked_albums_to_ytmusic,
         )
 
         self._tasks["link_tracked_artists_to_ytmusic"] = OneOffTaskDefinition(

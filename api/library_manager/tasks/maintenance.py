@@ -49,7 +49,9 @@ def _ytmusic_duration_ms(song: Song) -> int:
 
 def _try_resolve_to_deezer(song: Song) -> None:
     """Attempt to link a song to Deezer before downloading, for richer metadata."""
-    if song.deezer_id or song.youtube_id:
+    from src.providers.deezer import deezer_enabled
+
+    if song.deezer_id or song.youtube_id or not deezer_enabled():
         return
 
     from src.providers.deezer import DeezerMetadataProvider
@@ -278,9 +280,15 @@ def _build_track_metadata(
     if song.youtube_id and not song.source_duration_ms and not spotify_duration_ms:
         deezer_duration_ms = _ytmusic_duration_ms(song)
 
-    lookup_track = bool(song.deezer_id) and not song.youtube_id
+    from src.providers.deezer import deezer_enabled
+
+    use_deezer = deezer_enabled()
+    lookup_track = bool(song.deezer_id) and not song.youtube_id and use_deezer
     lookup_album = (
-        bool(album_deezer_id) and not stored_genres and not song.album.youtube_id
+        use_deezer
+        and bool(album_deezer_id)
+        and not stored_genres
+        and not song.album.youtube_id
     )
     if lookup_track or lookup_album:
         try:

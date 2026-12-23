@@ -58,7 +58,9 @@ def fetch_all_albums_for_artist(self: Any, artist_id: int) -> None:
                 artist, task_history
             )
         else:
-            if not artist.deezer_id:
+            from src.providers.deezer import deezer_enabled
+
+            if not artist.deezer_id or not deezer_enabled():
                 msg = (
                     f"Artist {artist.name} (id={artist.id}) has no YouTube Music "
                     f"or Deezer id. Run 'Link Tracked Artists to YouTube Music'."

@@ -73,13 +73,33 @@ class Artist:
     failed_song_count: int = 0
     downloaded_song_count: int = 0
     deezer_id: Optional[str] = None
+    youtube_id: Optional[str] = None
+    ytmusic_link_candidates: list["YtmusicLinkCandidate"] = strawberry.field(
+        default_factory=list
+    )
 
 
 @strawberry.type
-class DeezerArtistPreview:
-    deezer_id: int
+class YtmusicLinkCandidate:
+    """A same-name YouTube Music channel seen on the last link attempt."""
+
+    channel_id: str
     name: str
-    image_url: Optional[str] = None
+    shared: int
+    coverage: float
+    sample_titles: list[str]
+    held_by_artist_id: Optional[int] = None
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "YtmusicLinkCandidate":
+        return cls(
+            channel_id=str(data.get("channel_id") or ""),
+            name=str(data.get("name") or ""),
+            shared=int(data.get("shared") or 0),
+            coverage=float(data.get("coverage") or 0.0),
+            sample_titles=list(data.get("sample_titles") or []),
+            held_by_artist_id=data.get("held_by_artist_id"),
+        )
 
 
 @strawberry.type

@@ -36,7 +36,11 @@ from .core import (
 )
 
 # Re-export Deezer archive task
-from .deezer_archive import archive_deezer_metadata
+from .deezer_archive import (
+    archive_deezer_metadata,
+    backfill_deezer_song_durations,
+    check_deezer_health,
+)
 
 # Re-export diagnostic tasks
 from .diagnostics import (
@@ -131,7 +135,11 @@ from .upgrade import (
 )
 
 # Re-export YouTube Music tasks
-from .ytmusic import link_tracked_artists_to_ytmusic
+from .ytmusic import (
+    check_ytmusic_canary,
+    link_tracked_artists_to_ytmusic,
+    match_unlinked_albums_to_ytmusic,
+)
 
 __all__ = [
     # Core utilities
@@ -216,6 +224,10 @@ __all__ = [
     "upgrade_low_quality_songs",
     # YouTube Music tasks
     "link_tracked_artists_to_ytmusic",
+    "check_ytmusic_canary",
+    "match_unlinked_albums_to_ytmusic",
     # Deezer archive
     "archive_deezer_metadata",
+    "check_deezer_health",
+    "backfill_deezer_song_durations",
 ]

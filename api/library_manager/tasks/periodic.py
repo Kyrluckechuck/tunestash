@@ -53,7 +53,10 @@ def backfill_album_metadata(limit: int = _MAX_METADATA_BACKFILL_PER_RUN) -> int:
 
     Returns the number of albums updated.
     """
-    from src.providers.deezer import DeezerMetadataProvider
+    from src.providers.deezer import DeezerMetadataProvider, deezer_enabled
+
+    if not deezer_enabled():
+        return 0
 
     albums_needing_metadata = Album.objects.filter(
         artist__tracking_tier__gte=1,
@@ -253,9 +256,9 @@ def _filter_changed_deezer_playlists(
     """
     from datetime import timedelta
 
-    from src.providers.deezer import DeezerMetadataProvider
+    from src.providers.deezer import DeezerMetadataProvider, deezer_enabled
 
-    if not playlists:
+    if not playlists or not deezer_enabled():
         return []
 
     playlists_to_sync: list[TrackedPlaylist] = []
@@ -780,16 +783,6 @@ def _try_link_artist_to_deezer(
 _YTMUSIC_LINK_RETRY = timedelta(days=7)
 
 
-def _deezer_editorial_artist_ids() -> set[int]:
-    """Tracked Deezer artists not yet linked: linked ones come from Explore,
-    and an editorial hit would add a second row for the same release."""
-    return set(
-        Artist.objects.filter(
-            tracking_tier__gte=1, deezer_id__isnull=False, youtube_id__isnull=True
-        ).values_list("deezer_id", flat=True)
-    )
-
-
 @celery_app.task(
     bind=True, name="library_manager.tasks.sync_tracked_artists_metadata"
 )  # Scheduled via Celery Beat — :00 syncs all tracked, :30 syncs favourites only
@@ -864,10 +857,12 @@ def sync_tracked_artists_metadata(
         linked_count = 0
         checked_count = 0
 
+        from src.providers.deezer import deezer_enabled
         from src.providers.ytmusic_pacer import YouTubeMusicRateLimited
 
         from .ytmusic import try_link_artist_to_ytmusic
 
+        deezer_on = deezer_enabled()
         link_cutoff = timezone.now() - _YTMUSIC_LINK_RETRY
         linking = True
 
@@ -898,6 +893,10 @@ def sync_tracked_artists_metadata(
                 except YouTubeMusicRateLimited:
                     # Further attempts would only extend the block.
                     linking = False
+
+            if not deezer_on:
+                # Nothing more to check for an unlinked artist without Deezer.
+                continue
 
             # Link Deezer ID if missing (one-time per artist)
             if not artist.deezer_id:
@@ -1154,83 +1153,12 @@ def _scan_ytmusic_new_releases() -> None:
     bind=True, name="library_manager.tasks.scan_new_releases_for_tracked_artists"
 )
 def scan_new_releases_for_tracked_artists(self: Any) -> None:
-    """Scan Deezer editorial new releases for tracked artists.
+    """Queue new releases found on YouTube Music Explore for tracked artists.
 
-    Fetches recent releases from Deezer's editorial endpoints and checks
-    if any belong to tracked artists. New albums are created and queued
-    for download. This catches new releases faster than the per-artist
-    hourly metadata scan since it covers all releases in a single API call.
+    Explore's global list is a fast supplement to the per-artist scan, which
+    remains the complete check.
     """
-    import time
-
-    from src.app_settings.registry import get_setting_with_default
-    from src.providers.deezer import get_deezer_json
-
-    from ..models import Album
-
-    # Explore covers linked artists; Deezer's editorial lists stay as a
-    # supplement while its public API lasts.
     _scan_ytmusic_new_releases()
-
-    genre_ids = get_setting_with_default("new_releases_genre_ids", [0])
-
-    tracked_deezer_ids = _deezer_editorial_artist_ids()
-    if not tracked_deezer_ids:
-        logger.info("[NEW RELEASES] No tracked artists with Deezer IDs")
-        return
-
-    matched_albums: list[dict] = []
-    seen_album_ids: set[int] = set()
-
-    for genre_id in genre_ids:
-        try:
-            data = get_deezer_json(
-                f"editorial/{genre_id}/releases", params={"limit": 200}
-            )
-
-            for album_data in data.get("data", []):
-                artist_deezer_id = album_data.get("artist", {}).get("id")
-                album_deezer_id = album_data.get("id")
-                if (
-                    artist_deezer_id in tracked_deezer_ids
-                    and album_deezer_id not in seen_album_ids
-                ):
-                    matched_albums.append(album_data)
-                    seen_album_ids.add(album_deezer_id)
-
-            time.sleep(0.5)
-        except DeezerRateLimited as exc:
-            # Later genres would only extend the block; use what was fetched.
-            logger.warning("[NEW RELEASES] Deezer rate limited; stopping: %s", exc)
-            break
-        except Exception as exc:
-            logger.warning("[NEW RELEASES] Failed to fetch genre %s: %s", genre_id, exc)
-
-    if not matched_albums:
-        logger.info(
-            "[NEW RELEASES] Scanned %d genre(s), no new releases for tracked artists",
-            len(genre_ids),
-        )
-        return
-
-    queued = 0
-    skipped = 0
-    for album_data in matched_albums:
-        album_deezer_id = album_data["id"]
-        if Album.objects.filter(deezer_id=album_deezer_id).exists():
-            skipped += 1
-            continue
-
-        if helpers.enqueue_download_album_by_deezer_id(album_deezer_id):
-            queued += 1
-
-    logger.info(
-        "[NEW RELEASES] Scanned %d genre(s): %d matched, %d queued, %d already known",
-        len(genre_ids),
-        len(matched_albums),
-        queued,
-        skipped,
-    )
 
 
 @celery_app.task(bind=True, name="library_manager.tasks.retry_missing_lyrics")

@@ -46,6 +46,10 @@ class DeezerRateLimited(deezer.exceptions.DeezerAPIException):
     retry_after_seconds: int = QUOTA_BLOCK_SECONDS
 
 
+class DeezerDisabled(deezer.exceptions.DeezerAPIException):
+    """Deezer is switched off; unlike a rate limit, retrying will not help."""
+
+
 class DeezerPacerDeferred(DeezerRateLimited):
     """Not admitted: the next slot is too far away. Nothing was sent."""
 
@@ -147,6 +151,10 @@ def record_quota_block(now: Optional[datetime] = None) -> None:
 
 def paced_request(send: Any) -> Any:
     """Reserve a slot, wait for it outside any lock, then call ``send()``."""
+    from .deezer import deezer_enabled  # pylint: disable=import-outside-toplevel
+
+    if not deezer_enabled():
+        raise DeezerDisabled("Deezer is disabled")
     wait = reserve()
     if wait > 0:
         time.sleep(wait)

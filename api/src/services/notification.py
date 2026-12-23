@@ -33,6 +33,8 @@ class NotificationService:
     ALERT_SPOTIFY_OAUTH_TRANSIENT = "spotify_oauth_transient"
     ALERT_QUEUETIP_SPOTIFY_OAUTH_FAILED = "queuetip_spotify_oauth_failed"
     ALERT_HIGH_ERROR_RATE = "high_error_rate"
+    ALERT_DEEZER_DISABLED = "deezer_disabled"
+    ALERT_YTMUSIC_CANARY = "ytmusic_canary"
 
     # Transient YouTube API failures escalate in two stages. At LOG_THRESHOLD
     # consecutive failures we log a warning (visible in /config/logs) but stay
@@ -342,6 +344,41 @@ class NotificationService:
             return {self.ALERT_HIGH_ERROR_RATE: sent}
 
         return {self.ALERT_HIGH_ERROR_RATE: False}
+
+    def notify_ytmusic_canary_failed(self, *, problems: list[str]) -> bool:
+        """Notify that YouTube Music reads look broken (parsing or access)."""
+        if not self._is_configured():
+            logger.info("[NOTIFY] Notifications not configured, skipping")
+            return False
+        name = self.get_instance_name()
+        return self._send(
+            title=f"{name}: YouTube Music Reads Look Broken",
+            body=(
+                "The daily YouTube Music check failed: "
+                + "; ".join(problems)
+                + ". New-release detection may be missing releases; check for a "
+                "ytmusicapi update."
+            ),
+            alert_type=self.ALERT_YTMUSIC_CANARY,
+        )
+
+    def notify_deezer_disabled(self, *, failures: int) -> bool:
+        """Notify that the health check switched Deezer off."""
+        if not self._is_configured():
+            logger.info("[NOTIFY] Notifications not configured, skipping")
+            return False
+        name = self.get_instance_name()
+        return self._send(
+            title=f"{name}: Deezer Disabled",
+            body=(
+                f"Deezer's public API failed {failures} daily health checks in a "
+                "row, so the Deezer catalog setting was turned off. Artists and "
+                "albums not linked to YouTube Music can no longer be checked; see "
+                "Artists > Needs linking. Re-enable it in Settings if Deezer is "
+                "back."
+            ),
+            alert_type=self.ALERT_DEEZER_DISABLED,
+        )
 
     def notify_queuetip_spotify_oauth_failed(
         self, *, account_label: str, error_message: str
