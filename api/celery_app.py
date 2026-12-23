@@ -94,6 +94,9 @@ app.conf.task_routes = {
     # Maintenance/cleanup tasks - route to default 'celery' queue
     "library_manager.tasks.cleanup_stuck_tasks_periodic": {"queue": "celery"},
     "library_manager.tasks.cleanup_celery_history": {"queue": "celery"},
+    # Long one-off backfill: its own worker, so download backlogs cannot
+    # starve it and it cannot delay downloads.
+    "library_manager.tasks.archive_deezer_metadata": {"queue": "archive"},
     # Fallback for any other tasks
     "library_manager.tasks.*": {"queue": "celery"},
     # Queuetip orchestration tasks — isolated queue for user-facing responsiveness
