@@ -380,6 +380,7 @@ query GetUnlinkedArtists(
         channelId
         name
         shared
+        spotifyShared
         coverage
         sampleTitles
         heldByArtistId

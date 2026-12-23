@@ -124,13 +124,30 @@ _MIN_DOMINANT_SHARED = 8
 _DOMINANCE_RATIO = 4
 _MAX_RUNNER_UP_SHARED = 3
 _MIN_COVERAGE = 0.3
+# Albums synced from the followed Spotify artist are that artist's own, so a
+# channel holding most of them is ours even when a namesake shares more
+# Deezer-sourced titles (Deezer often merges namesakes into one artist).
+_MIN_SPOTIFY_SHARED = 3
+_SPOTIFY_RATIO = 2
 
 
 def _evidence_title(key: str) -> bool:
     return len(key) >= 4 and key not in _GENERIC_TITLES
 
 
+def _pick_by_spotify(scored: list[dict[str, Any]]) -> Optional[str]:
+    ranked = sorted(scored, key=lambda c: c.get("spotify_shared", 0), reverse=True)
+    best = ranked[0].get("spotify_shared", 0)
+    runner_up = ranked[1].get("spotify_shared", 0) if len(ranked) > 1 else 0
+    if best >= _MIN_SPOTIFY_SHARED and best >= _SPOTIFY_RATIO * runner_up:
+        return ranked[0]["channel_id"]
+    return None
+
+
 def _pick_channel(scored: list[dict[str, Any]], local_count: int) -> Optional[str]:
+    if any(c.get("spotify_shared", 0) for c in scored):
+        # Spotify evidence decides alone: shared Deezer titles cannot outvote it.
+        return _pick_by_spotify(scored)
     confirmed = [c for c in scored if c["shared"] > 0]
     if len(confirmed) == 1:
         # One shared title can be coincidence once namesakes are searched.
@@ -205,6 +222,17 @@ def link_artist_to_ytmusic(artist: Artist, provider: Any) -> bool:
         )
         if _evidence_title(k)
     }
+    spotify_titles = {
+        k
+        for k in (
+            _key(n)
+            for n in Album.objects.filter(artist=artist)
+            .exclude(spotify_gid__isnull=True)
+            .exclude(spotify_gid="")
+            .values_list("name", flat=True)
+        )
+        if _evidence_title(k)
+    }
     wanted = _key(artist.name)
     scored: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -217,6 +245,7 @@ def link_artist_to_ytmusic(artist: Artist, provider: Any) -> bool:
         shared = sorted(
             {r.name for r in releases if _key(r.name) in local_titles}, key=str.lower
         )
+        spotify_shared = len({_key(r.name) for r in releases} & spotify_titles)
         holder_id = (
             Artist.objects.filter(youtube_id=channel)
             .exclude(pk=artist.pk)
@@ -228,6 +257,7 @@ def link_artist_to_ytmusic(artist: Artist, provider: Any) -> bool:
                 "channel_id": channel,
                 "name": candidate.name,
                 "shared": len(shared),
+                "spotify_shared": spotify_shared,
                 "coverage": (
                     round(len(shared) / len(local_titles), 3) if local_titles else 0.0
                 ),

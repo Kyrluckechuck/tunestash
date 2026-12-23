@@ -86,6 +86,7 @@ class YtmusicLinkCandidate:
     channel_id: str
     name: str
     shared: int
+    spotify_shared: int
     coverage: float
     sample_titles: list[str]
     held_by_artist_id: Optional[int] = None
@@ -96,6 +97,7 @@ class YtmusicLinkCandidate:
             channel_id=str(data.get("channel_id") or ""),
             name=str(data.get("name") or ""),
             shared=int(data.get("shared") or 0),
+            spotify_shared=int(data.get("spotify_shared") or 0),
             coverage=float(data.get("coverage") or 0.0),
             sample_titles=list(data.get("sample_titles") or []),
             held_by_artist_id=data.get("held_by_artist_id"),

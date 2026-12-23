@@ -102,3 +102,79 @@ class TestWeakEvidence:
         assert not link_artist_to_ytmusic(artist, _provider({"UC-a": 0}))
         artist.refresh_from_db()
         assert [c["channel_id"] for c in artist.ytmusic_link_candidates] == ["UC-a"]
+
+
+def _artist_with_spotify(spotify_titles: int, other_titles: int) -> Artist:
+    artist = Artist.objects.create(
+        name="Chris Lane", deezer_id=1, tracking_tier=TrackingTier.FAVOURITE
+    )
+    for i in range(spotify_titles):
+        Album.objects.create(
+            name=f"Record Number {i}",
+            artist=artist,
+            spotify_gid=f"sp{i:020d}",
+        )
+    for i in range(spotify_titles, spotify_titles + other_titles):
+        Album.objects.create(name=f"Record Number {i}", artist=artist, deezer_id=i + 1)
+    return artist
+
+
+def _split_provider(channels: dict[str, range]) -> MagicMock:
+    provider = MagicMock()
+    provider.search_artists.return_value = [
+        ArtistResult(name="Chris Lane", youtube_id=c) for c in channels
+    ]
+    provider.get_artist_albums.side_effect = lambda channel, limit=200: [
+        AlbumResult(
+            name=f"Record Number {i}",
+            artist_name="Chris Lane",
+            youtube_id=f"{channel}{i}",
+        )
+        for i in channels[channel]
+    ]
+    return provider
+
+
+@pytest.mark.unit
+class TestSpotifyEvidence:
+    """Albums from the followed Spotify artist identify which namesake is ours."""
+
+    def test_channel_with_the_spotify_albums_links(self) -> None:
+        # 26 Spotify albums on UC-a; UC-b holds 12 Deezer-only namesake albums.
+        artist = _artist_with_spotify(26, 12)
+        provider = _split_provider({"UC-a": range(0, 29), "UC-b": range(26, 38)})
+
+        assert link_artist_to_ytmusic(artist, provider)
+        artist.refresh_from_db()
+        assert artist.youtube_id == "UC-a"
+
+    def test_more_shared_titles_lose_to_spotify_evidence(self) -> None:
+        artist = _artist_with_spotify(6, 22)
+        provider = _split_provider({"UC-sp": range(0, 7), "UC-dz": range(6, 28)})
+
+        assert link_artist_to_ytmusic(artist, provider)
+        artist.refresh_from_db()
+        assert artist.youtube_id == "UC-sp"
+
+    def test_close_spotify_counts_stay_unresolved(self) -> None:
+        artist = _artist_with_spotify(38, 0)
+        provider = _split_provider({"UC-a": range(0, 22), "UC-b": range(22, 38)})
+
+        assert not link_artist_to_ytmusic(artist, provider)
+
+    def test_too_few_spotify_albums_stay_unresolved(self) -> None:
+        artist = _artist_with_spotify(2, 10)
+        provider = _split_provider({"UC-a": range(0, 2), "UC-b": range(2, 12)})
+
+        assert not link_artist_to_ytmusic(artist, provider)
+
+    def test_spotify_counts_are_recorded(self) -> None:
+        artist = _artist_with_spotify(5, 5)
+        provider = _split_provider({"UC-a": range(0, 5), "UC-b": range(5, 10)})
+
+        link_artist_to_ytmusic(artist, provider)
+        artist.refresh_from_db()
+        recorded = {
+            c["channel_id"]: c["spotify_shared"] for c in artist.ytmusic_link_candidates
+        }
+        assert recorded == {"UC-a": 5, "UC-b": 0}

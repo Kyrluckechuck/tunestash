@@ -7,6 +7,7 @@ type Candidate = {
   channelId: string;
   name: string;
   shared: number;
+  spotifyShared: number;
   coverage: number;
   sampleTitles: string[];
   heldByArtistId?: number | null;
@@ -57,6 +58,8 @@ function CandidateList({
               {c.shared > 0
                 ? `${c.shared} shared release${c.shared !== 1 ? 's' : ''} (${Math.round(c.coverage * 100)}%)`
                 : 'no shared releases: check it is the right artist'}
+              {c.spotifyShared > 0 &&
+                ` · ${c.spotifyShared} from your Spotify artist`}
             </span>
             {c.sampleTitles.length > 0 && (
               <div className='text-xs text-gray-500 dark:text-slate-400'>

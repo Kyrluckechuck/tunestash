@@ -626,6 +626,7 @@ type YtmusicLinkCandidate {
   channelId: String!
   name: String!
   shared: Int!
+  spotifyShared: Int!
   coverage: Float!
   sampleTitles: [String!]!
   heldByArtistId: Int
