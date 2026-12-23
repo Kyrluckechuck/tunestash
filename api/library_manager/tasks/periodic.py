@@ -822,16 +822,24 @@ def sync_tracked_artists_metadata(
             )
             return
 
-        if sync_all:
-            artists_to_check = Artist.objects.filter(
-                tracking_tier__gte=TrackingTier.TRACKED, youtube_id__isnull=True
-            ).order_by("last_synced_at", "id")[:batch_size]
-            tier_label = "all tracked"
+        from django.db.models import F
+
+        from src.providers.deezer import deezer_enabled
+
+        tier_filter = (
+            {"tracking_tier__gte": TrackingTier.TRACKED}
+            if sync_all
+            else {"tracking_tier": TrackingTier.FAVOURITE}
+        )
+        tier_label = "all tracked" if sync_all else "favourites only"
+        unlinked = Artist.objects.filter(youtube_id__isnull=True, **tier_filter)
+        if deezer_enabled():
+            ordering = [F("last_synced_at").asc(nulls_first=True), "id"]
         else:
-            artists_to_check = Artist.objects.filter(
-                tracking_tier=TrackingTier.FAVOURITE, youtube_id__isnull=True
-            ).order_by("last_synced_at", "id")[:batch_size]
-            tier_label = "favourites only"
+            # Without Deezer nothing stamps last_synced_at here, so rotate by
+            # link attempts or the same batch would be picked every run.
+            ordering = [F("ytmusic_link_attempted_at").asc(nulls_first=True), "id"]
+        artists_to_check = unlinked.order_by(*ordering)[:batch_size]
 
         if not artists_to_check.exists():
             logger.info(f"No {tier_label} artists found to sync")

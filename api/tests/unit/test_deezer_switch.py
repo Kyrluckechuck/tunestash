@@ -208,3 +208,36 @@ class TestDisabledIsNeverSwallowed:
         from src.providers.deezer_pacer import DeezerDisabled
 
         assert _deezer_outage_deferral(DeezerDisabled("off")) is None
+
+
+@pytest.mark.unit
+class TestUnlinkedRotationWithoutDeezer:
+    @patch("library_manager.helpers.enqueue_fetch_all_albums_for_artist")
+    def test_recently_attempted_artists_move_to_the_back(self, _enqueue) -> None:
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from library_manager.models import TrackingTier
+        from library_manager.tasks.periodic import sync_tracked_artists_metadata
+
+        _set_enabled(False)
+        stale = timezone.now() - timedelta(days=30)
+        recent = Artist.objects.create(
+            name="Recent",
+            deezer_id=1,
+            tracking_tier=TrackingTier.FAVOURITE,
+            ytmusic_link_attempted_at=stale,
+        )
+        fresh = Artist.objects.create(
+            name="Never", deezer_id=2, tracking_tier=TrackingTier.FAVOURITE
+        )
+        attempted = []
+        with patch(
+            "library_manager.tasks.ytmusic.try_link_artist_to_ytmusic",
+            side_effect=lambda a: attempted.append(a.id) or False,
+        ):
+            sync_tracked_artists_metadata.run(1, False)
+
+        assert attempted == [fresh.id]
+        assert recent.id not in attempted
