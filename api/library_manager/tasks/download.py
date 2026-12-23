@@ -334,10 +334,13 @@ def _deezer_outage_deferral(exc: BaseException) -> Any:
     import httpx
 
     from src.providers.deezer import is_not_found
-    from src.providers.deezer_pacer import DeezerRateLimited
+    from src.providers.deezer_pacer import DeezerDisabled, DeezerRateLimited
 
     from .maintenance import DownloadDeferred
 
+    # Switched off is not an outage: deferring would retry forever.
+    if isinstance(exc, DeezerDisabled):
+        return None
     if is_not_found(exc) or not isinstance(
         exc,
         (DeezerRateLimited, deezer.exceptions.DeezerAPIException, httpx.HTTPError),

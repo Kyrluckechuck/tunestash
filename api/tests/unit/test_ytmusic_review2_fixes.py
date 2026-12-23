@@ -19,7 +19,10 @@ def _provider(channel: str = "UC-x") -> MagicMock:
     provider.search_artists.return_value = [
         ArtistResult(name="Artist X", youtube_id=channel)
     ]
-    provider.get_artist_albums.return_value = [_album("First", "MPREb_1")]
+    provider.get_artist_albums.return_value = [
+        _album("First", "MPREb_1"),
+        _album("Second Wind", "MPREb_2"),
+    ]
     return provider
 
 
@@ -32,6 +35,7 @@ class TestContributedChannelDoesNotBlockLinking:
             name="Artist X", deezer_id=5, tracking_tier=TrackingTier.TRACKED
         )
         Album.objects.create(name="First", artist=tracked, deezer_id=1)
+        Album.objects.create(name="Second Wind", artist=tracked, deezer_id=2)
         holder = Artist.objects.create(
             name="Artist X", youtube_id="UC-x", tracking_tier=TrackingTier.UNTRACKED
         )
@@ -52,6 +56,7 @@ class TestContributedChannelDoesNotBlockLinking:
             name="Artist X", deezer_id=5, tracking_tier=TrackingTier.TRACKED
         )
         Album.objects.create(name="First", artist=tracked, deezer_id=1)
+        Album.objects.create(name="Second Wind", artist=tracked, deezer_id=2)
         Artist.objects.create(name="Artist X", youtube_id="UC-x", deezer_id=6)
 
         assert link_artist_to_ytmusic(tracked, _provider()) is False

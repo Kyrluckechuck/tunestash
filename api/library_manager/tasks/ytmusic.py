@@ -117,6 +117,7 @@ _GENERIC_TITLES = frozenset(
     )
 )
 _SEARCH_LIMIT = 8
+_MIN_SOLE_SHARED = 2
 # Several same-name channels may share titles (splits, namesakes); one links
 # only if it clearly dominates and covers much of the local catalog.
 _MIN_DOMINANT_SHARED = 8
@@ -132,7 +133,10 @@ def _evidence_title(key: str) -> bool:
 def _pick_channel(scored: list[dict[str, Any]], local_count: int) -> Optional[str]:
     confirmed = [c for c in scored if c["shared"] > 0]
     if len(confirmed) == 1:
-        return confirmed[0]["channel_id"]
+        # One shared title can be coincidence once namesakes are searched.
+        if confirmed[0]["shared"] >= _MIN_SOLE_SHARED:
+            return confirmed[0]["channel_id"]
+        return None
     if len(confirmed) < 2:
         return None
     best, runner_up = confirmed[0], confirmed[1]
@@ -155,14 +159,29 @@ def link_artist_to_chosen_channel(artist: Artist, channel_id: str) -> str | None
     """
     from ..artist_credits import _attach_id
 
-    candidates = {c.get("channel_id") for c in artist.ytmusic_link_candidates or []}
-    if channel_id not in candidates:
+    chosen = next(
+        (
+            c
+            for c in artist.ytmusic_link_candidates or []
+            if c.get("channel_id") == channel_id
+        ),
+        None,
+    )
+    if chosen is None:
         return "That channel is not one of this artist's candidates"
     if artist.youtube_id:
         return f"{artist.name} is already linked"
     holder = Artist.objects.filter(youtube_id=channel_id).exclude(pk=artist.pk).first()
-    if holder is not None and not _absorb_bare_holder(holder, artist):
-        return f'That channel already belongs to "{holder.name}"'
+    if holder is not None:
+        # Merging moves the holder's songs here for good; without a shared
+        # release a same-name holder may be a different artist.
+        if not chosen.get("shared"):
+            return (
+                f'That channel belongs to "{holder.name}" and shares no releases '
+                "with this artist; merge them manually if they are the same"
+            )
+        if not _absorb_bare_holder(holder, artist):
+            return f'That channel already belongs to "{holder.name}"'
     if artist.youtube_id != channel_id and not _attach_id(
         artist, "youtube_id", channel_id
     ):
@@ -186,8 +205,6 @@ def link_artist_to_ytmusic(artist: Artist, provider: Any) -> bool:
         )
         if _evidence_title(k)
     }
-    if not local_titles:
-        return False
     wanted = _key(artist.name)
     scored: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -211,7 +228,9 @@ def link_artist_to_ytmusic(artist: Artist, provider: Any) -> bool:
                 "channel_id": channel,
                 "name": candidate.name,
                 "shared": len(shared),
-                "coverage": round(len(shared) / len(local_titles), 3),
+                "coverage": (
+                    round(len(shared) / len(local_titles), 3) if local_titles else 0.0
+                ),
                 "sample_titles": shared[:5],
                 "held_by_artist_id": holder_id,
             }
@@ -219,7 +238,7 @@ def link_artist_to_ytmusic(artist: Artist, provider: Any) -> bool:
     scored.sort(key=lambda c: c["shared"], reverse=True)
     Artist.objects.filter(pk=artist.pk).update(ytmusic_link_candidates=scored)
     artist.ytmusic_link_candidates = scored
-    chosen = _pick_channel(scored, len(local_titles))
+    chosen = _pick_channel(scored, len(local_titles)) if local_titles else None
     if chosen is None:
         if sum(1 for c in scored if c["shared"]) > 1:
             logger.info(

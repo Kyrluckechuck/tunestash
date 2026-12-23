@@ -14,7 +14,7 @@ import deezer  # pylint: disable=import-error
 import deezer.exceptions  # pylint: disable=import-error
 import httpx  # pylint: disable=import-error
 
-from .deezer_pacer import DeezerRateLimited, paced_request
+from .deezer_pacer import DeezerDisabled, DeezerRateLimited, paced_request
 from .metadata_base import (
     AlbumResult,
     ArtistCredit,
@@ -232,7 +232,7 @@ class DeezerMetadataProvider(MetadataProvider):
         """Search artists; a rate limit raises so it never reads as "no match"."""
         try:
             results = list(itertools.islice(self._client.search_artists(query), limit))
-        except DeezerRateLimited:
+        except (DeezerRateLimited, DeezerDisabled):
             raise
         except (deezer.exceptions.DeezerAPIException, httpx.HTTPError):
             logger.warning("Deezer search_artists failed for query=%s", query)
@@ -246,7 +246,7 @@ class DeezerMetadataProvider(MetadataProvider):
         other outage raises too, so it never reads as "no match"."""
         try:
             results = list(self._client.search_albums(query)[:limit])
-        except DeezerRateLimited:
+        except (DeezerRateLimited, DeezerDisabled):
             raise
         except (deezer.exceptions.DeezerAPIException, httpx.HTTPError) as exc:
             if raise_errors and not is_not_found(exc):
@@ -262,7 +262,7 @@ class DeezerMetadataProvider(MetadataProvider):
         other outage raises too, so it never reads as "no match"."""
         try:
             results = list(self._client.search(query)[:limit])
-        except DeezerRateLimited:
+        except (DeezerRateLimited, DeezerDisabled):
             raise
         except (deezer.exceptions.DeezerAPIException, httpx.HTTPError) as exc:
             if raise_errors and not is_not_found(exc):
@@ -276,7 +276,7 @@ class DeezerMetadataProvider(MetadataProvider):
     ) -> ArtistResult | None:
         try:
             artist = self._client.get_artist(int(provider_id))
-        except DeezerRateLimited:
+        except (DeezerRateLimited, DeezerDisabled):
             raise
         except (deezer.exceptions.DeezerAPIException, httpx.HTTPError) as exc:
             if raise_errors and not is_not_found(exc):
@@ -306,7 +306,7 @@ class DeezerMetadataProvider(MetadataProvider):
         )
         try:
             albums = list(itertools.islice(pages, limit))
-        except DeezerRateLimited:
+        except (DeezerRateLimited, DeezerDisabled):
             raise
         except (deezer.exceptions.DeezerAPIException, httpx.HTTPError) as exc:
             if raise_errors and not is_not_found(exc):
@@ -325,7 +325,7 @@ class DeezerMetadataProvider(MetadataProvider):
     ) -> AlbumResult | None:
         try:
             album = self._client.get_album(int(provider_id))
-        except DeezerRateLimited:
+        except (DeezerRateLimited, DeezerDisabled):
             raise
         except (deezer.exceptions.DeezerAPIException, httpx.HTTPError) as exc:
             if raise_errors and not is_not_found(exc):
@@ -360,7 +360,7 @@ class DeezerMetadataProvider(MetadataProvider):
     ) -> TrackResult | None:
         try:
             track = self._client.get_track(int(provider_id))
-        except DeezerRateLimited:
+        except (DeezerRateLimited, DeezerDisabled):
             raise
         except (deezer.exceptions.DeezerAPIException, httpx.HTTPError) as exc:
             if raise_errors and not is_not_found(exc):
@@ -396,7 +396,7 @@ class DeezerMetadataProvider(MetadataProvider):
     ) -> PlaylistResult | None:
         try:
             playlist = self._client.get_playlist(int(playlist_id))
-        except DeezerRateLimited:
+        except (DeezerRateLimited, DeezerDisabled):
             raise
         except (deezer.exceptions.DeezerAPIException, httpx.HTTPError) as exc:
             if raise_errors and not is_not_found(exc):

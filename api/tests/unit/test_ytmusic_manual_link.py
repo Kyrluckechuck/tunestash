@@ -84,3 +84,28 @@ class TestUnlinkedList:
         page = async_to_sync(ArtistService().get_unlinked_page)()
 
         assert [a.id for a in page.items] == [favourite.id]
+
+
+@pytest.mark.unit
+class TestManualLinkNeverMergesWithoutEvidence:
+    @patch("library_manager.helpers.enqueue_fetch_all_albums_for_artist")
+    def test_zero_shared_candidate_held_by_bare_row_is_refused(self, _enqueue) -> None:
+        candidates = [dict(CANDIDATES[0], channel_id="UC-n", shared=0, coverage=0.0)]
+        artist = _artist(ytmusic_link_candidates=candidates)
+        bare = Artist.objects.create(
+            name="Chris Lane", youtube_id="UC-n", tracking_tier=TrackingTier.UNTRACKED
+        )
+
+        result = async_to_sync(ArtistService().link_to_youtube_music)(artist.id, "UC-n")
+
+        assert not result.success
+        assert Artist.objects.filter(id=bare.id).exists()
+
+    @patch("library_manager.helpers.enqueue_fetch_all_albums_for_artist")
+    def test_zero_shared_free_channel_can_be_linked(self, _enqueue) -> None:
+        candidates = [dict(CANDIDATES[0], channel_id="UC-n", shared=0, coverage=0.0)]
+        artist = _artist(ytmusic_link_candidates=candidates)
+
+        result = async_to_sync(ArtistService().link_to_youtube_music)(artist.id, "UC-n")
+
+        assert result.success

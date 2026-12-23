@@ -62,9 +62,11 @@ class TestHealthCheck:
         assert deezer_enabled() is False
         notify.assert_called_once()
 
-    @patch("src.providers.deezer_health.requests.get")
-    def test_success_resets_the_count(self, mock_get) -> None:
-        mock_get.side_effect = [GONE, GONE, OK, GONE, GONE]
+    @patch(
+        "src.providers.deezer_health._probe",
+        side_effect=[False, False, True, False, False],
+    )
+    def test_success_resets_the_count(self, _probe) -> None:
         with patch("src.providers.deezer_health._notify_disabled"):
             for _ in range(5):
                 deezer_health.run_check()
@@ -87,7 +89,10 @@ class TestHealthCheck:
         side_effect=requests.ConnectionError("dns"),
     )
     def test_unreachable_counts_as_failure(self, _get) -> None:
-        with patch("src.providers.deezer_health._notify_disabled"):
+        with (
+            patch("src.providers.deezer_health._notify_disabled"),
+            patch("src.providers.deezer_health._control_reachable", return_value=True),
+        ):
             for _ in range(3):
                 deezer_health.run_check()
 
@@ -161,3 +166,45 @@ class TestPeriodicJobsRespectTheSwitch:
 
         mock_cls.return_value.get_artist_albums.assert_not_called()
         mock_enqueue.assert_not_called()
+
+
+@pytest.mark.unit
+class TestHealthCheckIsConservative:
+    @patch(
+        "src.providers.deezer_health.requests.get",
+        side_effect=requests.ConnectionError("no network"),
+    )
+    def test_our_own_outage_never_disables(self, _get) -> None:
+        with patch("src.providers.deezer_health._notify_disabled"):
+            for _ in range(5):
+                deezer_health.run_check()
+
+        assert deezer_enabled() is True
+
+    @patch("src.providers.deezer_health.requests.get")
+    def test_one_removed_album_does_not_disable(self, mock_get) -> None:
+        other = _response(200, {"id": deezer_health.KNOWN_ALBUM_IDS[1]})
+        mock_get.side_effect = [GONE, other] * 4
+        with patch("src.providers.deezer_health._notify_disabled"):
+            for _ in range(4):
+                deezer_health.run_check()
+
+        assert deezer_enabled() is True
+
+
+@pytest.mark.unit
+class TestDisabledIsNeverSwallowed:
+    def test_search_raises_instead_of_returning_nothing(self) -> None:
+        from src.providers.deezer import DeezerMetadataProvider
+        from src.providers.deezer_pacer import DeezerDisabled
+
+        _set_enabled(False)
+
+        with pytest.raises(DeezerDisabled):
+            DeezerMetadataProvider().search_artists("Daft Punk")
+
+    def test_download_does_not_defer_when_disabled(self) -> None:
+        from library_manager.tasks.download import _deezer_outage_deferral
+        from src.providers.deezer_pacer import DeezerDisabled
+
+        assert _deezer_outage_deferral(DeezerDisabled("off")) is None

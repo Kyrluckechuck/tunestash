@@ -21,19 +21,16 @@ function CandidateList({
   candidates: Candidate[];
   onLink: (artistId: number, channelId: string) => void;
 }) {
-  const usable = candidates.filter(c => c.shared > 0);
-  if (usable.length === 0) {
+  if (candidates.length === 0) {
     return (
       <span className='text-sm text-gray-500 dark:text-slate-400'>
-        {candidates.length === 0
-          ? 'Not checked yet, or no albums to compare'
-          : 'No same-name channel shares a release title'}
+        No same-name channel found yet
       </span>
     );
   }
   return (
     <ul className='space-y-2'>
-      {usable.map(c => (
+      {candidates.map(c => (
         <li key={c.channelId} className='flex items-start gap-3'>
           <button
             onClick={() => onLink(artistId, c.channelId)}
@@ -57,8 +54,9 @@ function CandidateList({
               {c.name}
             </a>
             <span className='ml-2 text-gray-500 dark:text-slate-400'>
-              {c.shared} shared release{c.shared !== 1 ? 's' : ''} (
-              {Math.round(c.coverage * 100)}%)
+              {c.shared > 0
+                ? `${c.shared} shared release${c.shared !== 1 ? 's' : ''} (${Math.round(c.coverage * 100)}%)`
+                : 'no shared releases: check it is the right artist'}
             </span>
             {c.sampleTitles.length > 0 && (
               <div className='text-xs text-gray-500 dark:text-slate-400'>

@@ -116,6 +116,42 @@ class TestMatchAlbumRelease:
         with pytest.raises(ConnectionError):
             match_album_release(album, [_release("MPREb_1")], provider)
 
+    def test_lone_lookalike_with_an_uncompared_edition_is_unresolved(self) -> None:
+        album = _album(BASE)
+        Album.objects.create(name="Dup", artist=album.artist, youtube_id="MPREb_std")
+        deluxe = BASE + [("Bonus", 1000)]
+        provider = _provider({"MPREb_dlx": deluxe})
+        releases = [
+            _release("MPREb_std"),
+            _release("MPREb_dlx", "Night Drive (Deluxe)"),
+        ]
+
+        assert match_album_release(album, releases, provider) is None
+
+    def test_prefix_must_end_on_a_word(self) -> None:
+        album = _album(BASE, name="Love")
+        provider = _provider({})
+
+        assert (
+            match_album_release(album, [_release("MPREb_x", "Lovers Rock")], provider)
+            is None
+        )
+        provider.get_album_with_tracks.assert_not_called()
+
+    def test_repeated_titles_are_counted(self) -> None:
+        from library_manager.release_matching import _evidence
+
+        songs = [
+            ("Interlude", 60000),
+            ("Interlude", 61000),
+            ("Run", 180000),
+            ("Home", 240000),
+        ]
+        remote = _remote([("Interlude", 60000), ("Run", 180000), ("Home", 240000)])
+
+        # 3 of 4 titles shared once repeats are kept apart: below 0.8.
+        assert _evidence(songs, remote) is False
+
 
 @pytest.mark.unit
 class TestUnlinkedAlbumMatchingTask:

@@ -42,9 +42,15 @@ class TestLinkArtistToYouTubeMusic:
     def test_links_when_a_release_title_is_shared(self) -> None:
         artist = Artist.objects.create(name="Test Artist", gid="0aB1cD2eF3gH4iJ5kL6mN7")
         Album.objects.create(name="First Light", artist=artist, deezer_id=1)
+        Album.objects.create(name="Second Wind", artist=artist, deezer_id=2)
         provider = _provider(
             [ArtistResult(name="Test Artist", youtube_id="UC-right")],
-            {"UC-right": [_album("First Light", "MPREb_1")]},
+            {
+                "UC-right": [
+                    _album("First Light", "MPREb_1"),
+                    _album("Second Wind", "MPREb_s"),
+                ]
+            },
         )
 
         assert link_artist_to_ytmusic(artist, provider) is True
@@ -54,9 +60,10 @@ class TestLinkArtistToYouTubeMusic:
     def test_diacritics_do_not_block_a_link(self) -> None:
         artist = Artist.objects.create(name="Zayde Wølf", gid="0aB1cD2eF3gH4iJ5kL6mN7")
         Album.objects.create(name="Gladiator", artist=artist, deezer_id=1)
+        Album.objects.create(name="Stand", artist=artist, deezer_id=2)
         provider = _provider(
             [ArtistResult(name="Zayde Wolf", youtube_id="UC-zw")],
-            {"UC-zw": [_album("Gladiator", "MPREb_g")]},
+            {"UC-zw": [_album("Gladiator", "MPREb_g"), _album("Stand", "MPREb_st")]},
         )
 
         assert link_artist_to_ytmusic(artist, provider) is True
@@ -112,9 +119,15 @@ class TestOneOffLinking:
             name="Test Artist", gid="0aB1cD2eF3gH4iJ5kL6mN7", tracking_tier=1
         )
         album = Album.objects.create(name="First Light", artist=artist, deezer_id=1)
+        Album.objects.create(name="Second Wind", artist=artist, deezer_id=2)
         mock_cls.return_value = _provider(
             [ArtistResult(name="Test Artist", youtube_id="UC-right")],
-            {"UC-right": [_album("First Light", "MPREb_1")]},
+            {
+                "UC-right": [
+                    _album("First Light", "MPREb_1"),
+                    _album("Second Wind", "MPREb_s"),
+                ]
+            },
         )
 
         link_tracked_artists_to_ytmusic.run(batch_size=1)

@@ -19,27 +19,43 @@ MAX_CANDIDATES = 4
 
 
 def _related(local: str, remote: str) -> bool:
-    """Same title, or one is the other plus an edition suffix."""
-    return bool(local and remote) and (
-        local == remote or remote.startswith(local) or local.startswith(remote)
-    )
+    """Same title, or one is the other plus an edition suffix (whole words)."""
+    if not local or not remote:
+        return False
+    short, long_ = sorted((local, remote), key=len)
+    return long_ == short or long_.startswith(short + " ")
+
+
+def _counted(names: list[tuple[str, Optional[int]]]) -> dict[str, Optional[int]]:
+    """Title -> duration, numbering repeats so reprises stay distinct."""
+    seen: dict[str, int] = {}
+    out: dict[str, Optional[int]] = {}
+    for name, ms in names:
+        key = normalize_name(name)
+        if not key:
+            continue
+        seen[key] = seen.get(key, 0) + 1
+        out[key if seen[key] == 1 else f"{key}#{seen[key]}"] = ms
+    return out
 
 
 def _evidence(
     songs: list[tuple[str, Optional[int]]], tracks: list[Any]
 ) -> Optional[bool]:
     """True if the tracklists agree, False if they do not, None if too thin."""
-    local = {normalize_name(name): ms for name, ms in songs}
-    remote = {normalize_name(t.name): t.duration_ms for t in tracks}
-    local.pop("", None)
-    remote.pop("", None)
+    local = _counted(songs)
+    remote = _counted([(t.name, t.duration_ms) for t in tracks])
     if not local or not remote:
         return None
     union = local.keys() | remote.keys()
     shared = local.keys() & remote.keys()
     if len(shared) / len(union) < MIN_TITLE_OVERLAP:
         return False
-    timed = [(local[k], remote[k]) for k in shared if local[k] and remote[k]]
+    timed: list[tuple[int, int]] = []
+    for k in shared:
+        a, b = local[k], remote[k]
+        if a and b:
+            timed.append((a, b))
     if len(timed) < min(MIN_TIMED_PAIRS, len(local)):
         return None
     close = sum(1 for a, b in timed if abs(a - b) <= DURATION_TOLERANCE_MS)
@@ -61,13 +77,13 @@ def match_album_release(
         .filter(youtube_id__in=[r.youtube_id for r in releases if r.youtube_id])
         .values_list("youtube_id", flat=True)
     )
-    candidates = [
-        r
-        for r in releases
-        if r.youtube_id
-        and r.youtube_id not in taken
-        and _related(title, normalize_name(r.name))
-    ][:MAX_CANDIDATES]
+    related = [
+        r for r in releases if r.youtube_id and _related(title, normalize_name(r.name))
+    ]
+    candidates = [r for r in related if r.youtube_id not in taken][:MAX_CANDIDATES]
+    # An edition held elsewhere or beyond the cap was never compared, so a
+    # lookalike passing alone proves nothing.
+    uncompared = len(related) > len(candidates)
     if not candidates:
         return None
 
@@ -86,6 +102,6 @@ def match_album_release(
     exact = [bid for bid, count in accepted if count == len(songs)]
     if len(exact) == 1:
         return exact[0]
-    if len(accepted) == 1 and not exact:
+    if len(accepted) == 1 and not exact and not uncompared:
         return accepted[0][0]
     return None

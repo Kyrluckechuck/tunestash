@@ -83,3 +83,22 @@ class TestDominance:
         provider = _provider({"UC-a": 10})
         link_artist_to_ytmusic(artist, provider)
         assert provider.search_artists.call_args.kwargs["limit"] >= 8
+
+
+@pytest.mark.unit
+class TestWeakEvidence:
+    def test_single_channel_sharing_one_title_is_not_linked(self) -> None:
+        artist = _artist(10)
+        assert not link_artist_to_ytmusic(artist, _provider({"UC-a": 1}))
+
+    def test_single_channel_sharing_two_titles_links(self) -> None:
+        artist = _artist(10)
+        assert link_artist_to_ytmusic(artist, _provider({"UC-a": 2}))
+
+    def test_generic_only_artist_still_records_candidates(self) -> None:
+        artist = _artist(0)
+        Album.objects.create(name="Live", artist=artist, deezer_id=990)
+
+        assert not link_artist_to_ytmusic(artist, _provider({"UC-a": 0}))
+        artist.refresh_from_db()
+        assert [c["channel_id"] for c in artist.ytmusic_link_candidates] == ["UC-a"]
