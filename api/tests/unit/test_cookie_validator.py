@@ -111,6 +111,24 @@ class TestCookieValidator:
         finally:
             temp_path.unlink()
 
+    def test_analytics_cookie_expiry_is_ignored_when_signed_in(self):
+        soon = int((datetime.now() + timedelta(days=6)).timestamp())
+        later = int((datetime.now() + timedelta(days=80)).timestamp())
+
+        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
+            f.write("# Netscape HTTP Cookie File\n")
+            f.write(f".youtube.com\tTRUE\t/\tFALSE\t{soon}\t_gcl_au\tx\n")
+            f.write(f".youtube.com\tTRUE\t/\tTRUE\t{later}\tLOGIN_INFO\tx\n")
+            temp_path = Path(f.name)
+
+        try:
+            result = CookieValidator.validate_file(temp_path)
+
+            assert result.valid
+            assert 79 <= result.days_until_expiry <= 81
+        finally:
+            temp_path.unlink()
+
     def test_validate_session_cookies_ignored(self):
         """Test that session cookies (expiration=0) are ignored."""
         # Create timestamp 90 days in the future for non-session cookie

@@ -36,6 +36,24 @@ class CookieValidator:
     REQUIRED_DOMAINS = [".youtube.com", "music.youtube.com"]
     # Don't require specific cookie names as they can vary (SAPISID, __Secure-*, etc.)
     REQUIRED_COOKIE_NAMES: list[str] = []
+    # Sign-in cookies. When present, only their expiry matters: analytics
+    # cookies such as _gcl_au expire much sooner without affecting access.
+    AUTH_COOKIE_NAMES = frozenset(
+        {
+            "SID",
+            "HSID",
+            "SSID",
+            "APISID",
+            "SAPISID",
+            "LOGIN_INFO",
+            "__Secure-1PSID",
+            "__Secure-3PSID",
+            "__Secure-1PAPISID",
+            "__Secure-3PAPISID",
+            "__Secure-1PSIDTS",
+            "__Secure-3PSIDTS",
+        }
+    )
 
     @staticmethod
     def validate_netscape_format(
@@ -125,6 +143,7 @@ class CookieValidator:
         # Validate format line by line
         lines = content.split("\n")
         found_cookies = {}
+        auth_expiry: datetime | None = None
         min_expiry: Optional[datetime] = None
 
         for line_num, line in enumerate(lines, start=1):
@@ -157,6 +176,10 @@ class CookieValidator:
 
                             if min_expiry is None or exp_datetime < min_expiry:
                                 min_expiry = exp_datetime
+                            if name in cls.AUTH_COOKIE_NAMES and (
+                                auth_expiry is None or exp_datetime < auth_expiry
+                            ):
+                                auth_expiry = exp_datetime
                         except (ValueError, OSError):
                             pass  # Skip invalid timestamps
 
@@ -172,6 +195,8 @@ class CookieValidator:
             )
 
         # Check expiration
+        if auth_expiry:
+            min_expiry = auth_expiry
         if min_expiry:
             now = datetime.now()
             if min_expiry < now:
