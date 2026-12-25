@@ -105,7 +105,9 @@ def apply_split(plan: SplitPlan) -> Artist:
     if album.artist_id != plan.artist.id or album.youtube_id:
         return namesake
     album.artist = namesake
-    album.youtube_id = plan.release_id
+    # A duplicate local copy of the same release still moves, without the id.
+    if not Album.objects.filter(youtube_id=plan.release_id).exists():
+        album.youtube_id = plan.release_id
     if namesake.tracking_tier == TrackingTier.UNTRACKED:
         album.wanted = False
     album.save(update_fields=["artist", "youtube_id", "wanted"])

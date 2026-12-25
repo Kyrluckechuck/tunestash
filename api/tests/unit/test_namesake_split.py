@@ -154,6 +154,20 @@ class TestApply:
             == 3
         )
 
+    def test_duplicate_local_copy_moves_without_the_taken_release_id(self) -> None:
+        artist = _artist()
+        first = _album(artist)
+        second = _album(artist)
+        plans = plan_splits(artist, _provider())
+
+        for plan in plans:
+            apply_split(plan)
+
+        first.refresh_from_db()
+        second.refresh_from_db()
+        assert first.artist_id == second.artist_id != artist.id
+        assert {first.youtube_id, second.youtube_id} == {"MPREb_t", None}
+
     def test_reuses_existing_holder_of_the_channel(self) -> None:
         artist = _artist()
         album = _album(artist)

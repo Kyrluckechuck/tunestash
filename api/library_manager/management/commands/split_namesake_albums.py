@@ -44,6 +44,10 @@ class Command(BaseCommand):
                     f"-> {plan.channel_id}"
                 )
                 if options["apply"]:
-                    apply_split(plan)
+                    try:
+                        apply_split(plan)
+                    except Exception as exc:  # pylint: disable=broad-exception-caught
+                        # Each move is atomic; one failure leaves the rest valid.
+                        self.stdout.write(f"FAILED album {plan.album.id}: {exc!r}")
         verb = "Moved" if options["apply"] else "Would move"
         self.stdout.write(f"{verb} {total} albums")
