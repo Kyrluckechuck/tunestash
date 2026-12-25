@@ -218,6 +218,31 @@ class TestYouTubeMusicAlbumTrackList:
     @patch("downloader.providers.fallback.FallbackDownloader")
     @patch("src.providers.ytmusic_metadata.YouTubeMusicMetadataProvider")
     @patch("src.providers.deezer.DeezerMetadataProvider")
+    def test_track_without_any_id_is_skipped_not_fatal(
+        self, mock_deezer_cls, mock_ytm_cls, mock_dl_cls
+    ) -> None:
+        artist = Artist.objects.create(name="Test Artist", youtube_id="UC-test-artist")
+        album = Album.objects.create(
+            name="Album", artist=artist, youtube_id="MPREb_album", wanted=True
+        )
+        # YouTube Music lists tracks it cannot play without a video id.
+        unplayable = _track("vid-x", 2, "Remix")
+        unplayable.youtube_id = None
+        mock_ytm_cls.return_value = _ytm_provider(
+            [_track("vid-1", 1, "First"), unplayable]
+        )
+        downloader = mock_dl_cls.return_value
+        downloader.download_track = AsyncMock(return_value=_success("/mnt/music/a.m4a"))
+        downloader.close = AsyncMock()
+
+        downloaded, _ = _download_deezer_album(album, _task_history())
+
+        assert downloaded == 1
+        assert not Song.objects.filter(name="Remix").exists()
+
+    @patch("downloader.providers.fallback.FallbackDownloader")
+    @patch("src.providers.ytmusic_metadata.YouTubeMusicMetadataProvider")
+    @patch("src.providers.deezer.DeezerMetadataProvider")
     def test_outage_does_not_import_album_matched_only_by_name(
         self, mock_deezer_cls, mock_ytm_cls, mock_dl_cls
     ) -> None:

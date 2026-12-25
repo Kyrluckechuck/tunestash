@@ -874,6 +874,13 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
         # A provider id must be a real string, never an incidental value.
         raw_yt_id = getattr(track, "youtube_id", None)
         yt_id = raw_yt_id if isinstance(raw_yt_id, str) else None
+        if not track.deezer_id and not yt_id:
+            # YouTube Music lists tracks it cannot play without a video id;
+            # with no identity they can be neither stored nor downloaded.
+            logger.info(
+                "Skipping unplayable track '%s' on album %s", track.name, album.name
+            )
+            continue
 
         # 1. Already on this album? Use it (idempotent re-download)
         song = None
