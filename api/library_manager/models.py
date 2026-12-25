@@ -623,6 +623,7 @@ class Song(models.Model):
                     models.Q(gid__isnull=True)
                     & models.Q(deezer_id__isnull=True)
                     & models.Q(youtube_id__isnull=True)
+                    & models.Q(matched_provider_track_id__isnull=True)
                 ),
                 name="song_has_at_least_one_external_id",
             ),
@@ -1024,6 +1025,46 @@ class TaskHistory(models.Model):
             "average_logs_per_task": round(avg_logs, 2),
             "tasks_with_logs": tasks_with_logs.count(),
         }
+
+
+class AlbumMissingTrack(models.Model):
+    """A track the album's catalog lists but cannot play.
+
+    It has no catalog id to store a Song by, so it is kept here: the album
+    shows as partial instead of complete, and a periodic task searches the
+    download providers for it, creating the Song only from a validated match.
+    """
+
+    album: models.ForeignKey = models.ForeignKey(
+        "Album", on_delete=models.CASCADE, related_name="missing_tracks"
+    )
+    name: models.CharField = models.CharField(max_length=500)
+    artist_name: models.CharField = models.CharField(max_length=500)
+    # The lead artist's channel; the song is attributed only to that artist.
+    artist_youtube_id: models.CharField = models.CharField(
+        max_length=64, null=True, blank=True
+    )
+    position: models.IntegerField = models.IntegerField(null=True, blank=True)
+    disc_number: models.IntegerField = models.IntegerField(null=True, blank=True)
+    duration_ms: models.IntegerField = models.IntegerField(null=True, blank=True)
+    attempts: models.IntegerField = models.IntegerField(default=0)
+    last_attempt_at: models.DateTimeField = models.DateTimeField(null=True, blank=True)
+    resolved_song: models.ForeignKey = models.ForeignKey(
+        "Song", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    created_at: models.DateTimeField = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "album_missing_tracks"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["album", "name", "position"],
+                name="unique_missing_track_per_album_position",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.name} (missing)"
 
 
 class Album(models.Model):

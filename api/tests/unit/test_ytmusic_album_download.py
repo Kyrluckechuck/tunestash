@@ -239,6 +239,11 @@ class TestYouTubeMusicAlbumTrackList:
 
         assert downloaded == 1
         assert not Song.objects.filter(name="Remix").exists()
+        from library_manager.models import AlbumFailureReason, AlbumMissingTrack
+
+        assert AlbumMissingTrack.objects.filter(album=album, name="Remix").exists()
+        album.refresh_from_db()
+        assert album.failure_reason == AlbumFailureReason.PARTIAL_FAILURE
 
     @patch("downloader.providers.fallback.FallbackDownloader")
     @patch("src.providers.ytmusic_metadata.YouTubeMusicMetadataProvider")

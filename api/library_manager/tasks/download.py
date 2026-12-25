@@ -322,6 +322,39 @@ def _get_fallback_order() -> list[str]:
     return list(order) if order else ["youtube"]
 
 
+def _record_missing_track(album: Album, track: Any) -> None:
+    from ..models import AlbumMissingTrack
+
+    lead = next((c for c in getattr(track, "credits", []) if c.youtube_id), None)
+    AlbumMissingTrack.objects.get_or_create(
+        album=album,
+        name=track.name,
+        position=track.track_number,
+        defaults={
+            "artist_name": lead.name if lead else track.artist_name,
+            "artist_youtube_id": lead.youtube_id if lead else None,
+            "disc_number": track.disc_number,
+            "duration_ms": track.duration_ms or None,
+        },
+    )
+    logger.info("Recorded unplayable track '%s' on album %s", track.name, album.name)
+
+
+def _mark_album_complete(album: Album) -> None:
+    """Complete, or partial while listed tracks are still missing."""
+    from ..models import AlbumMissingTrack
+
+    album.downloaded = True
+    if AlbumMissingTrack.objects.filter(
+        album=album, resolved_song__isnull=True
+    ).exists():
+        album.failure_reason = AlbumFailureReason.PARTIAL_FAILURE
+        album.last_failed_at = timezone.now()
+    else:
+        album.clear_failure_state()
+    album.save()
+
+
 def _deezer_outage_deferral(exc: BaseException) -> Any:
     """A ``DownloadDeferred`` when ``exc`` is a Deezer outage, else None.
 
@@ -875,11 +908,10 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
         raw_yt_id = getattr(track, "youtube_id", None)
         yt_id = raw_yt_id if isinstance(raw_yt_id, str) else None
         if not track.deezer_id and not yt_id:
-            # YouTube Music lists tracks it cannot play without a video id;
-            # with no identity they can be neither stored nor downloaded.
-            logger.info(
-                "Skipping unplayable track '%s' on album %s", track.name, album.name
-            )
+            # YouTube Music lists tracks it cannot play without a video id.
+            # With no catalog id there is no Song to store; record the gap so
+            # the album shows as partial and the track is searched elsewhere.
+            _record_missing_track(album, track)
             continue
 
         # 1. Already on this album? Use it (idempotent re-download)
@@ -974,8 +1006,7 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
 
     if not songs_to_download:
         logger.info(f"All tracks for album '{album.name}' already downloaded")
-        album.downloaded = True
-        album.save()
+        _mark_album_complete(album)
         return 0, 0
 
     update_task_progress(
@@ -1085,9 +1116,7 @@ def _download_deezer_album(album: Album, task_history: TaskHistory) -> tuple[int
             loop.close()
 
     if failed_count == 0:
-        album.clear_failure_state()
-        album.downloaded = True
-        album.save()
+        _mark_album_complete(album)
     elif downloaded_count == 0:
         # Zero downloaded tracks is not evidence that the catalog lacks the
         # album. Only a genuine metadata-source verdict (DEEZER_NO_TRACKS,

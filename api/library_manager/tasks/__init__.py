@@ -104,6 +104,9 @@ from .migration import (
     resolve_all_artists_to_deezer,
 )
 
+# Re-export missing-track retry
+from .missing_tracks import retry_missing_album_tracks
+
 # Re-export notification tasks
 from .notification import (
     check_notifications,
@@ -229,5 +232,6 @@ __all__ = [
     # Deezer archive
     "archive_deezer_metadata",
     "check_deezer_health",
+    "retry_missing_album_tracks",
     "backfill_deezer_song_durations",
 ]

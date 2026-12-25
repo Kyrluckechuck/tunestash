@@ -74,6 +74,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": crontab(minute=45, hour=5),  # Daily
         "options": {"priority": TaskPriority.MAINTENANCE},
     },
+    "retry-missing-album-tracks": {
+        "task": "library_manager.tasks.retry_missing_album_tracks",
+        "schedule": crontab(minute=15, hour=4),  # Daily
+        "options": {"priority": TaskPriority.MAINTENANCE},
+    },
     "check-notifications": {
         "task": "library_manager.tasks.check_notifications",
         "schedule": crontab(minute="*/15"),  # Every 15 minutes
